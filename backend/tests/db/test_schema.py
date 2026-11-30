@@ -79,16 +79,18 @@ class SchemaTestCase(DbTestCase):
 class ApplySchemaTest(SchemaTestCase):
     def test_apply_schema_is_idempotent(self):
         # 기동 때마다 apply_schema 가 돈다. 최신 DB 에 다시 돌려도 아무것도 바꾸면 안 된다.
+        # 🔴 관리 연결로 돈다 — 실제 기동(server.serve)과 `sm db init` 이 그렇게 부른다. 앱 역할은 DDL 을 못 한다.
         self.insert_source()
         self.conn.commit()
-        before = store.existing_tables(self.conn)
-        self.assertEqual(store.apply_schema(self.conn), store.SCHEMA_VERSION)
-        self.assertEqual(store.apply_schema(self.conn), store.SCHEMA_VERSION)
-        self.assertEqual(store.existing_tables(self.conn), before)
-        self.assertEqual(store.schema_version(self.conn), store.SCHEMA_VERSION)
-        self.assertEqual(store.row_counts(self.conn)["sources"], 1)
-        versions = self.conn.execute("select count(*) as n from schema_version").fetchone()["n"]
-        self.assertEqual(versions, len(store.migration_files()))
+        with store.admin(self.url) as admin:
+            before = store.existing_tables(admin)
+            self.assertEqual(store.apply_schema(admin), store.SCHEMA_VERSION)
+            self.assertEqual(store.apply_schema(admin), store.SCHEMA_VERSION)
+            self.assertEqual(store.existing_tables(admin), before)
+            self.assertEqual(store.schema_version(admin), store.SCHEMA_VERSION)
+            self.assertEqual(store.row_counts(admin)["sources"], 1)
+            versions = admin.execute("select count(*) as n from schema_version").fetchone()["n"]
+            self.assertEqual(versions, len(store.migration_files()))
 
     def test_tables_constant_matches_the_database(self):
         # `sm db status` 와 테스트의 truncate 가 TABLES 를 돈다. 새 테이블을 만들고 여기 안 넣으면
@@ -493,10 +495,12 @@ class ViewerSideGoneTest(SchemaTestCase):
 class YoutubeUploadTest(SchemaTestCase):
     """유튜브 업로드(마이그레이션 013, tease §7-5)."""
 
-    def test_only_one_channel_can_be_connected(self):
-        # 🔴 둘이 연결돼 있으면 "어디로 올라가나" 가 화면마다 달라진다.
+    def test_only_one_channel_can_be_connected_per_workspace(self):
+        # 🔴 둘이 연결돼 있으면 "어디로 올라가나" 가 화면마다 달라진다. 027 부터는 워크스페이스마다 하나다
+        # (기본 키가 workspace_id) — 다른 워크스페이스가 자기 채널을 갖는 것은 tests/db/test_workspace_scope.py 가 본다.
         self.conn.execute("insert into youtube_channel (refresh_token, scopes) values ('r', 's')")
-        self.expect_integrity_error("insert into youtube_channel (id, refresh_token, scopes) values (2, 'r', 's')")
+        self.conn.commit()
+        self.expect_integrity_error("insert into youtube_channel (refresh_token, scopes) values ('r2', 's')")
 
     def test_rejects_unknown_privacy(self):
         _, _, segment_id, run_id = self.insert_chain()

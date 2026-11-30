@@ -7,6 +7,7 @@
 잡은 진행 표시용이고 정본은 언제나 DB 다.
 """
 
+import contextvars
 import threading
 import traceback
 import uuid
@@ -72,7 +73,11 @@ class JobQueue:
                 if running is not None:
                     raise Busy(running)
             self._jobs[job.id] = job
-        self._executor.submit(self._run, job, fn)
+        # 🔴 컨텍스트를 **복사해** 워커로 넘긴다. 컨텍스트 변수는 스레드를 넘어가지 않아서, 그냥 넘기면 잡 안에서
+        # 빌리는 연결에 워크스페이스가 없다(db/store.py) — 그 잡은 0행만 보고 INSERT 가 거절된다.
+        # 잡을 띄운 요청의 워크스페이스가 그 잡의 워크스페이스다.
+        context = contextvars.copy_context()
+        self._executor.submit(context.run, self._run, job, fn)
         return job
 
     def _active_locked(self) -> Job | None:

@@ -84,7 +84,7 @@ class TransitionTableTest(ClusterTestCase):
         # 스키마 CHECK 에 상태를 더하고 표를 안 고치면 그 상태는 영원히 빠져나올 수 없다.
         rows = self.conn.execute(
             """select pg_get_constraintdef(oid) as def from pg_constraint
-               where conrelid = 'question_clusters'::regclass and conname like '%%status%%'"""
+               where conrelid = 'question_clusters'::regclass and contype = 'c' and conname like '%%status%%'"""
         ).fetchone()
         for status in clusters.STATUSES:
             self.assertIn(f"'{status}'", rows["def"])
@@ -97,7 +97,7 @@ class TransitionTableTest(ClusterTestCase):
 
         definition = self.conn.execute(
             """select pg_get_constraintdef(oid) as def from pg_constraint
-               where conrelid = 'question_clusters'::regclass and conname like '%%status%%'"""
+               where conrelid = 'question_clusters'::regclass and contype = 'c' and conname like '%%status%%'"""
         ).fetchone()["def"]
         self.assertEqual(set(re.findall(r"'([A-Z_]+)'", definition)), set(clusters.STATUSES))
 

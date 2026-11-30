@@ -1,6 +1,6 @@
 """유튜브 채널 연결 — 어느 채널에 올리나(tease §7-5, 2026-10-31).
 
-연결은 스튜디오 전체에 하나다(`youtube_channel` 한 행). 업로드(`pipeline/upload.py`) · 댓글 가져오기
+연결은 **워크스페이스마다 하나**다(`youtube_channel` 한 행씩 — 027 까지는 서버 전체에 한 행이었다). 업로드(`pipeline/upload.py`) · 댓글 가져오기
 (`answers/comments.py`) · 답글(`answers/replies.py`) · 성과(`pipeline/youtube_stats.py`)가 이 연결의 토큰을 쓴다 — 그래서 업로드 모듈에서 떼어 뒀다.
 Google 과 말하는 일은 `adapters/youtube.py` 가 하고, 여기는 **무엇을 저장하고 언제 거절하나**를 정한다.
 
@@ -49,6 +49,12 @@ def configured(cfg: config.Config) -> bool:
 
 # ---------------------------------------------------------------- 저장
 
+# 이 워크스페이스의 한 행. 🔴 행 수준 보안이 이미 가르지만 조건을 **적는다** — `id = 1` 이 사라져 조건 없는
+# UPDATE · DELETE 가 됐는데, 그런 문장은 정책을 건너뛰는 관리 연결(store.admin)에서 실수로 불리면 전 워크스페이스의
+# 토큰을 한 번에 지운다. 식은 027 의 정책과 같다.
+MINE = "workspace_id = nullif(current_setting('app.workspace_id', true), '')::uuid"
+
+
 def channel(conn: psycopg.Connection) -> dict | None:
     """연결된 채널. 🔴 refresh token 은 싣지 않는다 — 이 값은 API 응답으로 나간다.
 
@@ -56,7 +62,7 @@ def channel(conn: psycopg.Connection) -> dict | None:
     화면은 "다시 연결" 을 안내한다. `can_analytics` — 성과(분석) 권한 둘을 다 받았나. 같은 판단이다.
     """
     row = conn.execute(
-        "select channel_id, channel_title, scopes, connected_at from youtube_channel where id = 1"
+        f"select channel_id, channel_title, scopes, connected_at from youtube_channel where {MINE}"
     ).fetchone()
     if row is None:
         return None
@@ -101,7 +107,7 @@ def analytics_access(conn: psycopg.Connection, cfg: config.Config) -> dict:
 
 def refresh_token(conn: psycopg.Connection) -> str | None:
     """토큰이 필요한 쪽(업로드 · 앞으로의 댓글 답글)만 부른다. 연결이 없으면 None."""
-    row = conn.execute("select refresh_token from youtube_channel where id = 1").fetchone()
+    row = conn.execute(f"select refresh_token from youtube_channel where {MINE}").fetchone()
     return row["refresh_token"] if row else None
 
 
@@ -112,8 +118,8 @@ def save_channel(conn: psycopg.Connection, grant: youtube.Grant) -> None:
     틀린 이름을 보여 주는 것보다 "첫 업로드 뒤 표시" 가 정직하다.
     """
     conn.execute(
-        """insert into youtube_channel (id, refresh_token, scopes) values (1, %s, %s)
-           on conflict (id) do update
+        """insert into youtube_channel (refresh_token, scopes) values (%s, %s)
+           on conflict (workspace_id) do update
               set refresh_token = excluded.refresh_token, scopes = excluded.scopes,
                   channel_id = null, channel_title = null, connected_at = now()""",
         (grant.refresh_token, grant.scopes),
@@ -127,14 +133,14 @@ def note_channel(conn: psycopg.Connection, channel_id: str, channel_title: str |
     그걸 위해 범위를 늘리지 않는다(개발자 정책 III.D.2).
     """
     conn.execute(
-        "update youtube_channel set channel_id = %s, channel_title = %s where id = 1",
+        f"update youtube_channel set channel_id = %s, channel_title = %s where {MINE}",
         (channel_id, channel_title),
     )
 
 
 def forget_channel(conn: psycopg.Connection) -> str | None:
     """연결을 지운다. 거두기(revoke)에 쓰라고 지운 토큰을 돌려준다. 연결이 없었으면 None."""
-    row = conn.execute("delete from youtube_channel where id = 1 returning refresh_token").fetchone()
+    row = conn.execute(f"delete from youtube_channel where {MINE} returning refresh_token").fetchone()
     return row["refresh_token"] if row else None
 
 

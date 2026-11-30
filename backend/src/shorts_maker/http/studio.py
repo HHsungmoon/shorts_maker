@@ -33,9 +33,11 @@ from ..pipeline import (
     transcript_diff, transcripts, upload,
 )
 from ..db import store
-from .deps import connect, require_auth, rows, submit
+from .deps import connect, require_auth, rows, submit, use_workspace
 
-router = APIRouter(prefix="/api", dependencies=[Depends(require_auth)])
+# 🔴 의존성이 둘이다. 인증 다음에 워크스페이스 — 그 순서로 돈다. 워크스페이스가 빠진 라우트는 연결이 0행만 보므로
+# (db/store.py) 빠뜨려도 새지는 않지만, 여기 라우터 레벨에 두어 빠뜨릴 수 없게 한다.
+router = APIRouter(prefix="/api", dependencies=[Depends(require_auth), Depends(use_workspace)])
 
 # 🔴 하위 라우터는 **이 라우터에** 붙인다. 붙이는 순간 `/api` 접두사와 `require_auth` 가 그 라우트들에
 # 복사돼 들어온다 — 앱(server.py)에 따로 붙이면 둘 다 빠진다. 하위 라우터 쪽에는 접두사·인증을 적지 않는다.
@@ -48,7 +50,7 @@ router.include_router(layouts.router)  # 숏폼 편집 — 템플릿 · 시리�
 @router.get("/status")
 def status() -> dict:
     with connect() as conn:
-        version = store.schema_version(conn)
+        version = store.applied_version(conn)
     active = deps.queue.active()
     return {
         "ok": True,

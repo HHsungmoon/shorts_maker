@@ -150,7 +150,8 @@ def finish_source(conn: psycopg.Connection, cfg: config.Config, source_id: int, 
         # 🔴 Postgres 는 실패한 문장 뒤로 트랜잭션이 통째로 중단된다(SQLite 는 아니었다).
         # rollback 없이는 아래 delete/update 가 "current transaction is aborted" 로 또 실패한다.
         conn.rollback()
-        if exc.diag.constraint_name == "sources_fingerprint_key":
+        # 지문은 워크스페이스 안에서 유일하다(027) — 다른 팀이 같은 영상을 올린 것은 여기 걸리지 않는다.
+        if exc.diag.constraint_name == "sources_workspace_id_fingerprint_key":
             conn.execute("delete from sources where id = %s", (source_id,))
             conn.commit()
             raise IngestError("같은 내용의 원본이 이미 등록돼 있다") from exc

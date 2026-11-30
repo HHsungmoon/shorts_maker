@@ -78,6 +78,19 @@ def current_role(request: Request) -> str:
     return getattr(request.state, "role", auth.ADMIN)
 
 
+async def use_workspace() -> None:
+    """이 요청이 어느 워크스페이스의 일인지 정한다. `studio.router` 가 라우터 레벨로 건다.
+
+    🔴 2단계(2026-11-30, update_plan D18)의 임시 장치: 로그인이 아직 옛 비밀번호라 모든 요청이 **기본
+    워크스페이스**로 들어간다. 3단계에서 주소의 `/api/w/{workspace_id}` 와 소속 검사가 이 자리를 맡는다.
+
+    🔴 **비동기**여야 한다. FastAPI 는 동기 의존성을 스레드풀에서 돌려서 거기서 넣은 컨텍스트 변수가 엔드포인트에
+    안 보인다(0.141.1 에서 확인). 비동기 의존성은 요청의 컨텍스트에서 돌고, 동기 엔드포인트는 그 컨텍스트를
+    복사해 스레드풀로 간다. 첫 호출만 DB 를 읽고 그 뒤는 기억한 값이다(`store.home_workspace`).
+    """
+    store.set_workspace(store.home_workspace(cfg.database_url))
+
+
 def client_ip(request: Request) -> str:
     """방문자 IP. 로그인 실패 잠금이 이 값으로 센다(`server.login`).
 

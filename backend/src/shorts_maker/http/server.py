@@ -28,7 +28,6 @@ from . import auth, deps, studio
 from . import debug_page as debug_html
 from ..config import LOOPBACK
 from ..db import store
-from .deps import connect
 
 app = FastAPI(title="shorts_maker", docs_url="/docs")
 
@@ -206,7 +205,9 @@ def serve() -> None:
     check_binding()
     # 🔴 풀이 만들어지기 **전에** 크기를 정한다 — 풀은 URL 당 한 번 만들어지고 그대로 산다.
     store.set_pool_max(deps.cfg.db_pool_max)
-    with connect() as conn:
+    # 🔴 관리 연결이다. 마이그레이션은 앱 역할로 못 돌고(DDL), 아래 정리는 **전 워크스페이스**의 매달린 행을
+    # 한 번에 치워야 한다 — 앱 연결은 워크스페이스 하나만 본다(db/store.py).
+    with store.admin(deps.cfg.database_url) as conn:
         store.apply_schema(conn)
         # 재기동 시 매달린 잡 정리 — 워커는 메모리에만 있으므로 RUNNING 은 이미 죽은 것이다.
         # sources 의 RUNNING 은 다운로드·등록 잡이 만든다(ingest.begin_source).

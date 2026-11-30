@@ -9,8 +9,15 @@ ALTER 로 못 바꿔 마이그레이션마다 테이블 재생성 곡예가 필�
 마이그레이션은 `migrations/NNN_*.sql` 을 번호 순으로 적용하고 `schema_version` 에 적는다.
 🔴 파일 하나 = 트랜잭션 하나. Postgres 는 DDL 도 트랜잭션이라 중간에 죽으면 그 파일은 통째로
 되돌아가고, 다음 기동 때 다시 시도된다. 이미 적용된 파일은 절대 고치지 않는다 — 새 번호로 덧붙인다.
+
+🔴 **연결이 둘이다**(2026-11-30, 마이그레이션 027 · update_plan D18).
+  · `connect(url)` — 앱이 쓰는 연결. 풀에서 빌리고, 일반 역할(`shorts_app`)이라 **행 수준 보안**에 걸린다.
+    빌릴 때 지금 워크스페이스(`use_workspace`)를 연결에 넣는다. 안 넣었으면 0행이고 INSERT 는 거절된다
+  · `admin(url)` — 관리 연결. 역할을 바꾸지 않아(superuser) 정책을 건너뛴다. 마이그레이션 · 기동 때의 정리 ·
+    `sm db …` · 테스트의 truncate 만 쓴다. 🔴 요청을 처리하는 코드가 이걸 쓰면 격리가 통째로 꺼진다
 """
 
+import contextvars
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -36,8 +43,73 @@ TABLES = (
 )
 
 
+# 워크스페이스로 갈리지 않는 테이블(계정 쪽). 정책이 없다 — 나머지 `TABLES` 는 전부 workspace_id 와 정책을
+# 가져야 하고 tests/db/test_schema.py 가 그 둘을 맞춰 본다. 3단계에서 users · memberships · sessions · invites 가 온다.
+ACCOUNT_TABLES = ("workspaces",)
+TABLES = TABLES + ACCOUNT_TABLES
+
+# 앱 역할(027). 로그인하지 않는 역할이고 풀이 연결을 만들 때 이 역할로 바꾼다.
+APP_ROLE = "shorts_app"
+
+
 class SchemaError(RuntimeError):
     pass
+
+
+# ---------------------------------------------------------------- 지금 워크스페이스
+
+# 이 실행 흐름이 어느 워크스페이스의 일을 하는가. `connect` 가 빌릴 때 읽어 연결에 넣는다.
+#
+# 인자로 넘기지 않고 컨텍스트 변수로 두는 이유: 연결을 빌리는 곳이 124곳이고 그 사이의 함수가 전부 `conn` 만
+# 받는다. 인자로 하면 그 전부의 서명이 바뀌고, 한 곳이 빠뜨리면 그 연결은 워크스페이스 없이 돈다.
+# 🔴 스레드를 넘어가지 않는다 — 워커 스레드에는 컨텍스트를 **복사해** 넘겨야 보인다(jobs.JobQueue.submit).
+#    FastAPI 는 동기 의존성에서 넣은 값이 엔드포인트에 안 보인다 — 비동기 의존성에서 넣는다(http/deps.use_workspace).
+_workspace: contextvars.ContextVar[str | None] = contextvars.ContextVar("shorts_workspace", default=None)
+
+
+def current_workspace() -> str | None:
+    return _workspace.get()
+
+
+def set_workspace(workspace_id: str | None) -> None:
+    """이 실행 흐름의 워크스페이스를 정한다(요청 하나 · CLI 명령 하나 · 테스트 하나). 되돌리지 않는다."""
+    _workspace.set(str(workspace_id) if workspace_id is not None else None)
+
+
+@contextmanager
+def use_workspace(workspace_id: str | None) -> Iterator[None]:
+    """블록 안에서만 다른 워크스페이스로 일한다. 나오면 앞의 값으로 돌아간다."""
+    token = _workspace.set(str(workspace_id) if workspace_id is not None else None)
+    try:
+        yield
+    finally:
+        _workspace.reset(token)
+
+
+_home: dict[str, str] = {}
+
+
+def home_workspace(url: str) -> str:
+    """가장 먼저 생긴 워크스페이스 — 027 이 기존 행을 전부 붙인 "기본 워크스페이스" 다.
+
+    🔴 2단계의 임시 장치다. 로그인이 아직 옛 비밀번호라 "누구의 요청인가" 를 알 수 없어서 모든 요청 · CLI 명령이
+    여기로 들어간다. 3단계에서 요청은 소속 검사(`require_member`)가 정한 워크스페이스를, CLI 는 `--workspace` 를 쓴다.
+
+    한 번 읽고 기억한다 — 요청마다 물을 값이 아니다. 테스트는 DB 를 비울 때 `forget_home` 으로 지운다.
+    """
+    found = _home.get(url)
+    if found is None:
+        # workspaces 는 정책이 없는 테이블이라 워크스페이스를 안 넣은 연결로도 읽힌다.
+        with pool(url).connection() as conn:
+            row = conn.execute("select id from workspaces order by created_at, id limit 1").fetchone()
+        if row is None:
+            raise SchemaError("워크스페이스가 하나도 없다 — `sm db init` 으로 마이그레이션을 적용한다")
+        found = _home[url] = str(row["id"])
+    return found
+
+
+def forget_home() -> None:
+    _home.clear()
 
 
 # ---------------------------------------------------------------- 접속
@@ -78,9 +150,31 @@ def pool(url: str) -> ConnectionPool:
                 url, min_size=1, max_size=_pool_max, open=True,
                 # 행을 dict 로 받는다. `row["col"]` 이 코드 전체의 관례다.
                 kwargs={"row_factory": dict_row},
+                configure=_as_app_role, reset=_clear_workspace,
             )
             _pools[url] = found
         return found
+
+
+def _as_app_role(conn: psycopg.Connection) -> None:
+    """풀이 연결을 **만들 때** 한 번. 풀 안의 연결은 기본 상태가 "앱 역할 · 워크스페이스 없음" 이다.
+
+    접속 계정(shorts)은 superuser 라 행 수준 보안을 건너뛴다. 일반 역할로 바꿔야 정책에 걸린다.
+    🔴 주입된 SQL 은 `reset role` 로 되돌릴 수 있다 — 이 장치는 **빠뜨린 조건**을 막는 것이고 SQL 주입을 막는
+    것은 자리표시자다(지금 SQL 은 전부 `%s` 다). 더 단단하게 하려면 로그인하는 별도 역할로 접속을 바꾼다.
+    """
+    try:
+        conn.execute(psycopg.sql.SQL("set role {}").format(psycopg.sql.Identifier(APP_ROLE)))
+    except psycopg.errors.InvalidParameterValue as exc:
+        # 027 이전의 DB — 역할이 아직 없다. 풀이 재시도를 거듭하다 시간 초과로 죽기 전에 할 일을 말한다.
+        raise SchemaError(f"DB 역할 {APP_ROLE} 이 없다 — `sm db init` 으로 마이그레이션을 먼저 적용한다") from exc
+    conn.commit()
+
+
+def _clear_workspace(conn: psycopg.Connection) -> None:
+    """풀에 **돌아올 때**마다. 앞 요청의 워크스페이스가 다음에 빌리는 쪽으로 새지 않게 비운다."""
+    conn.execute("select set_config('app.workspace_id', '', false)")
+    conn.commit()
 
 
 @contextmanager
@@ -89,8 +183,28 @@ def connect(url: str) -> Iterator[psycopg.Connection]:
 
     안에서 `conn.commit()` 을 불러도 된다(긴 잡이 중간 결과를 먼저 굳힐 때). 🔴 STT 처럼 몇 분 도는
     계산 앞에서는 먼저 commit 해서 트랜잭션을 끊는다 — 읽기만 했어도 트랜잭션이 열려 있다.
+
+    🔴 지금 워크스페이스(`current_workspace`)를 연결에 넣는다. **세션 단위**로 넣고 바로 커밋한다 —
+    트랜잭션 단위(`set local`)면 긴 잡이 중간에 부르는 `conn.commit()` 에서 사라지고, 커밋하지 않으면 그 뒤의
+    rollback 이 설정까지 되돌린다(SET 도 트랜잭션을 탄다). 워크스페이스가 없으면 넣지 않는다 — 그 연결은
+    0행만 보고 INSERT 는 정책이 거절한다.
     """
+    workspace = _workspace.get()
     with pool(url).connection() as conn:
+        if workspace is not None:
+            conn.execute("select set_config('app.workspace_id', %s, false)", (workspace,))
+            conn.commit()
+        yield conn
+
+
+@contextmanager
+def admin(url: str) -> Iterator[psycopg.Connection]:
+    """관리 연결 — 역할을 바꾸지 않아 정책을 건너뛴다. 풀을 쓰지 않고 그때그때 열고 닫는다.
+
+    쓰는 곳은 넷뿐이다: 마이그레이션(`apply_schema`), 서버 기동 때 매달린 잡 정리, `sm db …` · `sm doctor`,
+    테스트의 truncate. 🔴 요청을 처리하는 경로에서 부르지 않는다 — 전 워크스페이스의 행이 보인다.
+    """
+    with psycopg.connect(url, row_factory=dict_row) as conn:
         yield conn
 
 
@@ -127,6 +241,12 @@ def schema_version(conn: psycopg.Connection) -> int:
     return row["v"] or 0
 
 
+def applied_version(conn: psycopg.Connection) -> int:
+    """적용된 스키마 버전을 **읽기만** 한다. 앱 연결용이다 — `schema_version()` 은 표가 없으면 만드는데,
+    앱 역할은 DDL 권한이 없어 "이미 있으면 건너뛴다" 조차 권한 오류다(027)."""
+    return conn.execute("select max(version) as v from schema_version").fetchone()["v"] or 0
+
+
 def apply_schema(conn: psycopg.Connection) -> int:
     """아직 안 된 마이그레이션 파일을 번호 순으로 적용한다. 파일 하나가 트랜잭션 하나다."""
     current = schema_version(conn)
@@ -158,7 +278,8 @@ def row_counts(conn: psycopg.Connection) -> dict[str, int]:
 
 def reset(url: str) -> None:
     """public 스키마를 통째로 지우고 다시 만든다. 되돌릴 수 없다 — 호출부에서 명시적 동의를 받는다."""
-    with connect(url) as conn:
+    forget_home()
+    with admin(url) as conn:
         conn.execute("drop schema public cascade")
         conn.execute("create schema public")
         conn.commit()

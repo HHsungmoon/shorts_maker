@@ -62,17 +62,34 @@ def reset_db() -> str:
 
     스키마가 이미 최신이면 truncate(밀리초)로 끝난다. 아니면(마이그레이션이 바뀌었으면) public
     스키마를 통째로 지우고 다시 만든다.
+
+    🔴 워크스페이스 하나를 새로 만들고 **이 실행 흐름의 워크스페이스**로 넣는다(2026-11-30, 027). 그 뒤에 빌리는
+    `store.connect` 는 전부 그 워크스페이스의 연결이라, 테스트가 `insert into sources …` 를 그대로 써도 기본값이
+    workspace_id 를 채운다. 앱(TestClient)도 "가장 먼저 생긴 워크스페이스" 로 같은 것을 찾는다(`store.home_workspace`).
+    여기만은 관리 연결이다 — truncate 와 DDL 은 앱 역할로 못 한다.
     """
     url = require_db()
-    with store.connect(url) as conn:
+    store.set_workspace(None)
+    store.forget_home()
+    with store.admin(url) as conn:
         if store.schema_version(conn) != store.SCHEMA_VERSION or set(store.TABLES) - set(store.existing_tables(conn)):
             conn.execute("drop schema public cascade")
             conn.execute("create schema public")
             conn.commit()
             store.apply_schema(conn)
         conn.execute(f"truncate table {', '.join(store.TABLES)} restart identity cascade")
+        workspace = conn.execute(
+            "insert into workspaces (name) values ('테스트 워크스페이스') returning id"
+        ).fetchone()["id"]
         conn.commit()
+    store.set_workspace(workspace)
     return url
+
+
+def other_workspace(url: str, name: str = "남의 워크스페이스") -> str:
+    """둘째 워크스페이스를 만들고 id 를 준다. 격리 테스트가 `store.use_workspace(…)` 로 그쪽에 들어간다."""
+    with store.admin(url) as conn:
+        return str(conn.execute("insert into workspaces (name) values (%s) returning id", (name,)).fetchone()["id"])
 
 
 def make_config(root: Path, **overrides) -> config.Config:

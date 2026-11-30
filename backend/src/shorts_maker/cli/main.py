@@ -19,7 +19,8 @@ DB_DOWN_HINT = "Postgres 에 붙지 못했다 — docker compose up -d db"
 
 def _cmd_db_init(cfg: config.Config) -> int:
     # 마이그레이션 파일을 번호 순으로 적용한다(store.apply_schema). 이미 적용된 건 건너뛰므로 여러 번 돌려도 된다.
-    with store.connect(cfg.database_url) as conn:
+    # 관리 연결 — 마이그레이션은 DDL 이라 앱 역할로 못 돈다(db/store.py).
+    with store.admin(cfg.database_url) as conn:
         version = store.apply_schema(conn)
         tables = store.existing_tables(conn)
     print(f"schema v{version} · 테이블 {len(tables)}개: {', '.join(tables)}")
@@ -29,7 +30,8 @@ def _cmd_db_init(cfg: config.Config) -> int:
 def _cmd_db_status(cfg: config.Config) -> int:
     # SQLite 시절의 "파일이 있나" 검사는 접속 시도로 바뀌었다. 실패의 대부분은 db 컨테이너가 안 떠 있는 것.
     try:
-        with store.connect(cfg.database_url) as conn:
+        # 관리 연결 — 행 수는 서버 전체(전 워크스페이스)를 센다.
+        with store.admin(cfg.database_url) as conn:
             version = store.schema_version(conn)
             counts = store.row_counts(conn)
     except psycopg.OperationalError:
@@ -702,6 +704,10 @@ def _dispatch(parser: argparse.ArgumentParser, cfg: config.Config, args) -> int:
             return _cmd_db_status(cfg)
         if args.db_command == "reset":
             return _cmd_db_reset(cfg, args.yes)
+    # 🔴 여기부터는 워크스페이스 안의 데이터를 만지는 명령이다. 워크스페이스를 정하지 않은 연결은 0행만 보고
+    # INSERT 가 거절된다(db/store.py). 2단계에서는 기본 워크스페이스 하나로 들어간다 — 3단계에서 `--workspace` 가 온다.
+    # 위의 doctor · models · serve · db 는 워크스페이스가 없거나(027 이전의 DB) 필요 없는 명령이라 이보다 앞에 있다.
+    store.set_workspace(store.home_workspace(cfg.database_url))
     if args.command == "source":
         if args.source_command == "add":
             return _cmd_source_add(cfg, args)

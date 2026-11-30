@@ -67,7 +67,8 @@ def _check_db(cfg: config.Config) -> bool:
     # doctor 는 확인만 한다 — 스키마를 만드는 건 `sm db init`(과 서버 기동)의 일이다.
     where = _db_label(cfg.database_url)
     try:
-        with store.connect(cfg.database_url) as conn:
+        # 관리 연결 — 027 이전의 DB(앱 역할이 아직 없다)도 진단할 수 있어야 한다.
+        with store.admin(cfg.database_url) as conn:
             version = store.schema_version(conn)
             tables = store.existing_tables(conn)
     except psycopg.OperationalError as exc:
