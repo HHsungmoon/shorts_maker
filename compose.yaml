@@ -6,12 +6,20 @@
 #   운영:  인터넷 ──443──> Cloudflare ──터널──> cloudflared 컨테이너 ──shorts:8100──> shorts 컨테이너
 #          (2026-11-15 부터 집 윈도우 PC. 그 전 NCP VM 시절은 nginx 가 그 자리였다 — deploy/nginx-shorts.conf)
 #
-# DB 는 Postgres 컨테이너(`db`)다(2026-09-06, SQLite 에서 전환 — db/store.py 주석). 데이터는 `shorts-pg`
+# DB 는 Postgres 컨테이너(`db`)다(2026-09-06, SQLite 에서 전환 — db/store.py 주석). 데이터는 `shorts-pg18`
 # 볼륨, 중간 산출물(청크·클립)은 `shorts-data` 볼륨. `docker compose down -v` 면 둘 다 사라진다.
 # 🔴 backend/.env 에 POSTGRES_PASSWORD 가 있어야 db 가 뜬다. 두 서비스가 같은 env_file 로 같은 값을 본다.
 services:
   db:
-    image: postgres:17-alpine
+    # 🔴 18 이다(2026-11-30, 17 에서 올렸다 — update_plan D18). 워크스페이스 id 가 uuid7 인데 `uuidv7()` 이 18 부터
+    # 내장이다. 마이그레이션 026 이 그 함수를 쓰므로 17 에서는 기동이 거기서 멈춘다.
+    # 메이저 버전은 데이터 디렉터리가 호환되지 않는다 — 17 의 볼륨을 그대로 물리면 뜨지 않는다. 옮기는 순서:
+    #   ① 17 이 떠 있는 채로  docker compose exec -T db pg_dump -U shorts -Fc shorts > shorts.dump
+    #   ② 이 파일을 받고      docker compose up -d db          (새 볼륨 shorts-pg18 에 빈 18 이 뜬다)
+    #   ③                     docker compose exec -T db pg_restore -U shorts -d shorts --no-owner < shorts.dump
+    #   ④                     docker compose up -d --build shorts   (기동하며 026 · 027 이 적용된다)
+    # 옛 볼륨(shorts-pg)은 지우지 않는다 — 확인이 끝난 뒤 `docker volume rm shorts_maker_shorts-pg`.
+    image: postgres:18-alpine
     restart: unless-stopped
     env_file: ./backend/.env
     environment:
@@ -21,7 +29,10 @@ services:
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
-      - shorts-pg:/var/lib/postgresql/data
+      # 🔴 18 이미지부터 마운트 자리가 `/var/lib/postgresql` 이다(그 아래 `18/docker` 에 데이터가 놓인다).
+      # 17 까지 쓰던 `/var/lib/postgresql/data` 에 물리면 이미지가 기동을 거부한다.
+      # 볼륨 이름을 바꾼 것은 17 의 데이터를 되돌아갈 자리로 남겨 두려는 것이다.
+      - shorts-pg18:/var/lib/postgresql
     # 🔴 상한이 없으면 db 가 새는 순간 커널 OOM Killer 가 **관계없는** shorts 를 골라 죽인다.
     #
     # 600m (2026-09-16, 커넥션 풀을 20으로 올리며). **연결 때문이 아니다** — 실측으로 연결 하나는
@@ -152,4 +163,4 @@ services:
 
 volumes:
   shorts-data:
-  shorts-pg:
+  shorts-pg18:

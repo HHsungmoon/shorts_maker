@@ -11,7 +11,7 @@ data/      평가용 질문 세트(questions.json)
 ## 띄우기 — docker compose (기본)
 
 로컬도 운영과 **같은 이미지**로 띄운다. 데비안 ffmpeg(libass 포함)·나눔 폰트·whisper 모델이 이미지에
-들어 있어 맥에 따로 깔 게 없다. 서비스는 둘이다 — `db`(Postgres 17, 데이터는 `shorts-pg` 볼륨)와
+들어 있어 맥에 따로 깔 게 없다. 서비스는 둘이다 — `db`(Postgres 18, 데이터는 `shorts-pg18` 볼륨)와
 `shorts`(앱, 청크·클립은 `shorts-data` 볼륨). 원본 영상은 `backend/sources/` 바인드 마운트.
 
 ```sh
