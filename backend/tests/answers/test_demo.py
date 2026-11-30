@@ -7,6 +7,9 @@
      `on delete set null` 이라 순서를 거꾸로 하면 고아가 남고, 그 순간 그것들이 **회차 준비
      비용으로 둔갑한다** — 리허설을 돌릴수록 준비비가 불어나는 거짓 숫자가 만들어진다
   3. **시드는 집계를 하지 않는다.** 그 버튼을 누르는 것이 데모 2단계다
+
+2026-11-30 에 시청자 쪽을 걷어냈다(update_plan D17) — 좋아요 시드 · 시청자 이벤트 초기화 · 시청자 화면에 기대던
+점검 단계(발행 숏폼 · CTA · 퍼널)의 테스트가 함께 빠졌고 점검은 다섯 단계다.
 """
 
 import dataclasses
@@ -30,8 +33,8 @@ class DemoTestCase(DbTestCase):
             price_input_usd_per_1m=1.0, price_output_usd_per_1m=1.0, usd_krw=1000.0,
         )
         self.source_id = self.conn.execute(
-            "insert into sources (title, content_type, path, fingerprint, status, channel, published,"
-            " youtube_id) values ('설명회', 'LECTURE', 'a.mp4', 'sha256:a', 'DONE', '원티드', true,"
+            "insert into sources (title, content_type, path, fingerprint, status, channel,"
+            " youtube_id) values ('설명회', 'LECTURE', 'a.mp4', 'sha256:a', 'DONE', '원티드',"
             " 'abc123') returning id"
         ).fetchone()["id"]
 
@@ -66,21 +69,14 @@ class DemoTestCase(DbTestCase):
             """insert into question_clusters (source_id, canonical_text, status, run_id)
                values (%s, '질문', 'REVIEW', %s) returning id""", (self.source_id, run_id)
         ).fetchone()["id"]
-        question_id = self.conn.execute(
-            "insert into questions (source_id, text, viewer_id, cluster_id)"
-            " values (%s, '원문', 'v1', %s) returning id", (self.source_id, cluster_id)
-        ).fetchone()["id"]
         self.conn.execute(
-            "insert into question_likes (question_id, viewer_id) values (%s, 'v2')", (question_id,)
+            "insert into questions (source_id, text, viewer_id, cluster_id)"
+            " values (%s, '원문', 'v1', %s)", (self.source_id, cluster_id)
         )
         self.conn.execute(
             """insert into clips (run_id, segment_id, question_cluster_id, start_sec, end_sec,
                                   total_sec) values (%s, %s, %s, 0, 30, 26)""",
             (run_id, segment_id, cluster_id),
-        )
-        self.conn.execute(
-            "insert into viewer_events (viewer_id, source_id, kind) values ('v1', %s, 'short_play')",
-            (self.source_id,),
         )
         return run_id
 
@@ -113,8 +109,7 @@ class ResetTest(DemoTestCase):
         _, segment_id = self.prepare()
         self.answered(segment_id)
         demo.reset(self.conn, self.source_id)
-        for table in ("questions", "question_likes", "question_clusters", "runs", "clips",
-                      "viewer_events"):
+        for table in ("questions", "question_clusters", "runs", "clips"):
             self.assertEqual(self.count(table), 0, table)
 
     def test_answer_costs_do_not_become_preparation_costs(self):
@@ -168,18 +163,11 @@ class SeedTest(DemoTestCase):
         self.assertEqual(self.count("questions", "where cluster_id is null"), 3)
         self.assertEqual(self.count("question_clusters"), 0)
 
-    def test_likes_make_demand_visible(self):
-        # 전부 0이면 목록이 입력 순서로 보이고 "몇 명이 같은 걸 물었나" 가 화면에 안 나타난다.
-        demo.seed(self.conn, self.source_id, self.QUESTIONS, likes_per_group=3)
-        top = self.conn.execute(
-            """select q.text, count(l.id) as likes from questions q
-               left join question_likes l on l.question_id = q.id
-               group by q.id order by likes desc limit 1"""
-        ).fetchone()
-        self.assertEqual(top["likes"], 3)
+    def test_seeding_reports_how_many_went_in(self):
+        self.assertEqual(demo.seed(self.conn, self.source_id, self.QUESTIONS), {"questions": 3})
 
     def test_each_seeded_question_has_its_own_viewer(self):
-        # 같은 시청자로 넣으면 레이트리밋과 좋아요 중복 제약에 걸리고, 수요도 거짓이 된다.
+        # 같은 사람으로 넣으면 "몇 명이 물었나" 가 거짓이 되고, 표식으로 시드만 골라 지울 수도 없다.
         demo.seed(self.conn, self.source_id, self.QUESTIONS)
         distinct = self.conn.execute(
             "select count(distinct viewer_id) as n from questions"
@@ -213,11 +201,6 @@ class UnseedTest(DemoTestCase):
         rows = [r["text"] for r in self.conn.execute("select text from questions")]
         self.assertEqual(rows, ["진짜 질문"])
 
-    def test_the_seeded_likes_go_too(self):
-        demo.seed(self.conn, self.source_id, SeedTest.QUESTIONS)
-        demo.unseed(self.conn, self.source_id)
-        self.assertEqual(self.count("question_likes"), 0)
-
     def test_an_empty_cluster_left_behind_is_cleaned_up(self):
         # 시드 질문만 붙어 있던 묶음은 빈 껍데기가 된다.
         cluster_id = self.conn.execute(
@@ -249,9 +232,20 @@ class UnseedTest(DemoTestCase):
 
 
 class CheckTest(DemoTestCase):
-    def test_it_reports_all_eight_steps(self):
+    def test_it_reports_all_five_steps(self):
+        # 8단계에서 시청자 화면에 기대던 셋(발행 숏폼 재생 · CTA · 퍼널)이 빠졌다.
         steps = demo.check(self.conn, self.source_id)
-        self.assertEqual([s["step"] for s in steps], [1, 2, 3, 4, 5, 6, 7, 8])
+        self.assertEqual([s["step"] for s in steps], [1, 2, 3, 4, 5])
+
+    def test_no_step_talks_about_the_viewer_side(self):
+        # 없어진 화면을 준비하라고 말하면 리허설에서 없는 것을 찾게 된다.
+        text = " ".join(f"{s['name']} {s['note']}" for s in demo.check(self.conn, self.source_id))
+        for gone in ("시청자 화면", "발행", "CTA", "퍼널", "이벤트"):
+            self.assertNotIn(gone, text)
+
+    def test_preparing_the_video_unblocks_step_one(self):
+        self.prepare()
+        self.assertTrue({s["step"]: s for s in demo.check(self.conn, self.source_id)}[1]["ok"])
 
     def test_a_video_with_nothing_prepared_fails_step_one(self):
         steps = {s["step"]: s for s in demo.check(self.conn, self.source_id)}
@@ -261,12 +255,12 @@ class CheckTest(DemoTestCase):
         """🔴 데모에서 가장 똑똑해 보이는 장면인데 영상이 한 편이면 아예 안 나온다."""
         self.prepare()
         steps = {s["step"]: s for s in demo.check(self.conn, self.source_id)}
-        self.assertFalse(steps[6]["ok"])
-        self.assertIn("한 편도 없다", steps[6]["note"])
+        self.assertFalse(steps[4]["ok"])
+        self.assertIn("한 편도 없다", steps[4]["note"])
 
         other = self.conn.execute(
-            "insert into sources (title, content_type, path, fingerprint, status, channel, published)"
-            " values ('지난 편', 'LECTURE', 'b.mp4', 'sha256:b', 'DONE', '원티드', true) returning id"
+            "insert into sources (title, content_type, path, fingerprint, status, channel)"
+            " values ('지난 편', 'LECTURE', 'b.mp4', 'sha256:b', 'DONE', '원티드') returning id"
         ).fetchone()["id"]
         chunk_id = self.conn.execute(
             "insert into chunks (source_id, idx, start_sec, end_sec, path)"
@@ -278,7 +272,7 @@ class CheckTest(DemoTestCase):
             (chunk_id,),
         )
         steps = {s["step"]: s for s in demo.check(self.conn, self.source_id)}
-        self.assertTrue(steps[6]["ok"])
+        self.assertTrue(steps[4]["ok"])
 
     def test_a_missing_source_is_said_plainly(self):
         steps = demo.check(self.conn, 999999)

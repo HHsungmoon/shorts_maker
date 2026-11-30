@@ -371,17 +371,21 @@ class QuestionTest(SchemaTestCase):
     def test_cluster_status_is_one_of_the_transition_table(self):
         # update_plan §2-3 의 상태 전이표. 여기 없는 값이 들어가면 화면의 칸반이 그 행을 잃는다.
         source_id = self.insert_source()
-        for status in ("OPEN", "IN_PROGRESS", "REVIEW", "PUBLISHED", "DECLINED", "UNANSWERABLE"):
+        for status in ("OPEN", "IN_PROGRESS", "REVIEW", "DECLINED", "UNANSWERABLE"):
             with self.subTest(status=status):
                 self.conn.execute(
                     "insert into question_clusters (source_id, canonical_text, status) values (%s, 'q', %s)",
                     (source_id, status),
                 )
         self.conn.commit()
-        self.expect_integrity_error(
-            "insert into question_clusters (source_id, canonical_text, status) values (%s, 'q', 'DONE')",
-            (source_id,),
-        )
+        # 'PUBLISHED' 는 025 가 CHECK 에서 뺐다(우리 페이지 발행을 걷어냈다 — update_plan D17).
+        # 🔴 CHECK 에만 남아 있으면 그 값으로 들어간 행은 전이 표에 없어 영영 빠져나오지 못한다.
+        for status in ("DONE", "PUBLISHED"):
+            with self.subTest(refused=status):
+                self.expect_integrity_error(
+                    "insert into question_clusters (source_id, canonical_text, status) values (%s, 'q', %s)",
+                    (source_id, status),
+                )
 
     def test_deleting_a_cluster_orphans_its_questions_but_keeps_them(self):
         # 재집계는 클러스터를 지우고 다시 묶는다. 그때 시청자 원문이 같이 사라지면 안 된다.
@@ -392,20 +396,6 @@ class QuestionTest(SchemaTestCase):
         row = self.conn.execute("select cluster_id from questions where id = %s", (question_id,)).fetchone()
         self.assertIsNotNone(row)
         self.assertIsNone(row["cluster_id"])
-
-    def test_a_viewer_can_like_a_question_only_once(self):
-        # 🔴 이게 없으면 좋아요 순위가 새로고침 연타로 조작된다.
-        source_id = self.insert_source()
-        question_id = self.insert_question(source_id)
-        self.conn.execute(
-            "insert into question_likes (question_id, viewer_id) values (%s, 'viewer-a')", (question_id,)
-        )
-        self.conn.execute(
-            "insert into question_likes (question_id, viewer_id) values (%s, 'viewer-b')", (question_id,)
-        )
-        self.expect_integrity_error(
-            "insert into question_likes (question_id, viewer_id) values (%s, 'viewer-a')", (question_id,)
-        )
 
 
 class EmbeddingTest(SchemaTestCase):
@@ -431,16 +421,26 @@ class EmbeddingTest(SchemaTestCase):
         )
 
     def test_rejects_unknown_kind(self):
-        # 🔴 예전엔 이 자리에 'clip' 을 썼는데 마이그레이션 008 에서 정식 종류가 됐다(발행 숏폼 추천).
-        # 없는 종류는 앞으로도 생기지 않을 이름으로 둔다.
+        # 없는 종류는 앞으로도 생기지 않을 이름으로 둔다. ('clip' 은 008 에서 정식 종류가 됐다가 025 에서
+        # 다시 빠졌다 — 그 경계는 아래 테스트가 따로 본다.)
         self.expect_integrity_error(
             "insert into embeddings (kind, ref_id, model, dim, vector) values ('podcast', 1, 'm', 4, %s)",
             (self.VECTOR,),
         )
 
-    def test_accepts_clip_kind_for_suggestions(self):
-        # 발행 숏폼의 대사 벡터(update_plan D13). 008 이 CHECK 를 갈아 끼웠는지 여기서 본다.
-        self._insert("clip", 1, "m")
+    def test_the_clip_kind_is_closed_again(self):
+        # 발행 숏폼의 대사 벡터(update_plan D13)는 질문을 남긴 시청자에게 숏폼을 추천하려던 것이다.
+        # 읽는 곳(answers/suggest.py)을 2026-11-30 에 지웠고 025 가 CHECK 를 되돌렸다 — 쓰는 곳 없는 종류를
+        # 열어 두면 누가 채운 행이 아무도 안 읽는 채로 쌓인다.
+        self.expect_integrity_error(
+            "insert into embeddings (kind, ref_id, model, dim, vector) values ('clip', 1, 'm', 4, %s)",
+            (self.VECTOR,),
+        )
+
+    def test_the_three_kinds_in_use_are_accepted(self):
+        for ref_id, kind in enumerate(("segment", "question", "cluster"), start=1):
+            with self.subTest(kind=kind):
+                self._insert(kind, ref_id, "m")
         self.conn.commit()
 
     def test_vector_bytes_round_trip(self):
@@ -450,26 +450,45 @@ class EmbeddingTest(SchemaTestCase):
         self.assertEqual(bytes(row["vector"]), self.VECTOR)
 
 
-class ViewerEventTest(SchemaTestCase):
-    """유입 계측(tease §9). append-only 이고 원본이 사라져도 남는다."""
+class ViewerSideGoneTest(SchemaTestCase):
+    """🔴 시청자 쪽이 DB 에 남긴 것이 없다(025, update_plan D17).
 
-    def test_rejects_unknown_kind(self):
-        self.expect_integrity_error(
-            "insert into viewer_events (viewer_id, kind) values ('v1', 'scrolled')"
-        )
+    워크스페이스 격리(026 · 027)는 "이 행은 누구의 것인가" 를 전 테이블에 묻는다. 익명 시청자의 좋아요 · 이벤트와
+    우리 페이지 발행 표시는 그 질문에 답이 없어서 먼저 치웠다. 여기서 지키는 건 **되살아나지 않는다**다 —
+    새 마이그레이션이 같은 이름을 다시 만들면 이 테스트가 그 이유를 묻는다.
+    """
 
-    def test_survives_source_deletion(self):
-        # "숏폼이 원본 유입을 늘린다"는 이 행 없이는 주장할 수 없다. 원본을 지워도 지표는 남아야 한다.
+    def columns(self, table: str) -> set[str]:
+        rows = self.conn.execute(
+            "select column_name from information_schema.columns"
+            " where table_schema = 'public' and table_name = %s",
+            (table,),
+        ).fetchall()
+        return {r["column_name"] for r in rows}
+
+    def test_the_two_viewer_tables_are_gone(self):
+        existing = set(store.existing_tables(self.conn))
+        for table in ("viewer_events", "question_likes"):
+            with self.subTest(table=table):
+                self.assertNotIn(table, existing)
+                self.assertNotIn(table, store.TABLES)
+
+    def test_the_two_publish_columns_are_gone(self):
+        self.assertNotIn("published", self.columns("sources"))
+        self.assertNotIn("published_at", self.columns("clips"))
+
+    def test_what_was_kept_on_purpose_is_still_there(self):
+        # 025 의 꼬리 주석 "남기는 것". 지운 것과 이름이 비슷해 다음 정리 때 같이 쓸려 나가기 쉽다.
+        # · source_comments.published_at 은 유튜브 댓글이 쓰인 시각이다(우리 발행과 무관)
+        # · questions.viewer_id 는 댓글 · 채팅 작성자의 해시로 "같은 사람" 을 센다
+        # · questions.origin 의 'page' 는 예전에 우리 페이지에서 받은 질문과 CLI 시드가 쓴다
+        self.assertIn("published_at", self.columns("source_comments"))
+        self.assertIn("viewer_id", self.columns("questions"))
         source_id = self.insert_source()
-        self.conn.execute(
-            "insert into viewer_events (viewer_id, source_id, kind, payload) values ('v1', %s, 'origin_seek', %s)",
-            (source_id, Jsonb({"position_sec": 812})),
-        )
-        self.conn.execute("delete from sources where id = %s", (source_id,))
-        row = self.conn.execute("select source_id, kind, payload from viewer_events").fetchone()
-        self.assertIsNotNone(row)
-        self.assertIsNone(row["source_id"])
-        self.assertEqual(row["payload"], {"position_sec": 812})
+        question_id = self.insert_question(source_id)
+        row = self.conn.execute("select origin from questions where id = %s", (question_id,)).fetchone()
+        self.assertEqual(row["origin"], "page")
+
 
 class YoutubeUploadTest(SchemaTestCase):
     """유튜브 업로드(마이그레이션 013, tease §7-5)."""

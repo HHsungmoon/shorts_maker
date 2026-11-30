@@ -185,7 +185,7 @@ def remap(conn: psycopg.Connection, source_id: int) -> dict[str, int]:
     targets = (
         ("segments", """select sg.id, sg.chunk_id, sg.start_sec, sg.end_sec, sg.start_utterance_idx, sg.end_utterance_idx
                         from segments sg join chunks c on c.id = sg.chunk_id where c.source_id = %s"""),
-        # 🔴 조각의 청크는 **조각이 가리키는 구간의 청크**다 — 대사를 읽는 쪽(suggest·answer)이 그렇게 찾는다.
+        # 🔴 조각의 청크는 **조각이 가리키는 구간의 청크**다 — 대사를 읽는 쪽(render · cutting)이 그렇게 찾는다.
         # 구간이 지워져 segment_id 가 null 인 조각은 그 길로 읽히지 않으므로 건드리지 않는다.
         ("clip_parts", """select p.id, sg.chunk_id, p.start_sec, p.end_sec, p.start_utterance_idx, p.end_utterance_idx
                           from clip_parts p join segments sg on sg.id = p.segment_id

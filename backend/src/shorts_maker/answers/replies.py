@@ -27,8 +27,9 @@ from ..pipeline import upload, youtube_channel
 # 우리 상한. 유튜브 댓글 상한(1만 자)보다 훨씬 짧다 — 답글은 시각 한 줄과 주소 한 줄이면 된다.
 TEXT_MAX = 2000
 
-# 답글을 달 만한 클러스터 상태 — 만든 숏폼이 있다(검토 대기 · 발행됨). 화면의 [답글] 도 이때만 보인다.
-ANSWERED = ("REVIEW", "PUBLISHED")
+# 답글을 달 만한 클러스터 상태 — 만든 숏폼이 있다(검토 대기). 화면의 [답글] 도 이때만 보인다.
+# 튜플로 두는 이유는 쿼리가 `= any(%s)` 로 읽기 때문이다. PUBLISHED 는 2026-11-30 에 없앴다(마이그레이션 025).
+ANSWERED = ("REVIEW",)
 
 _REPLY_COLUMNS = "id, question_id, clip_id, video_id, text, status, youtube_comment_id, channel_id, error, created_at, finished_at"
 

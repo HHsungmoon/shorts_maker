@@ -23,8 +23,8 @@ from pydantic import BaseModel
 
 # 🔴 모듈을 별칭으로 들여온다. 아래 `/debug` 라우트 함수 이름이 `debug_page` 라서 그대로 import 하면
 # 함수 정의가 모듈 전역 이름을 덮어써 `debug_page.INDEX_HTML` 이 AttributeError 가 된다.
-from ..answers import clusters, viewers
-from . import auth, deps, studio, watch
+from ..answers import clusters
+from . import auth, deps, studio
 from . import debug_page as debug_html
 from ..config import LOOPBACK
 from ..db import store
@@ -49,7 +49,7 @@ def login(body: LoginIn, request: Request, response: Response) -> dict:
     # 여러 명이 같은 문으로 들어오게 됐고, 전역 카운터면 남의 오타가 나를 잠근다(auth.py).
     # IP 는 앞단(nginx · Cloudflare)이 덮어쓰는 헤더 하나에서 온다(SHORTS_CLIENT_IP_HEADER) — 클라이언트가
     # 위조할 수 없는 값이다.
-    ip = viewers.client_ip(request)
+    ip = deps.client_ip(request)
     locked = auth.locked_for(ip)
     if locked:
         raise HTTPException(429, f"시도가 너무 많습니다. {locked}초 뒤에 다시 시도하세요.")
@@ -127,10 +127,9 @@ def health() -> dict:
 # 🔴 라우터는 아래 프론트 catch-all **앞에** 붙여야 한다. FastAPI 는 등록 순서대로 매칭한다.
 app.include_router(studio.router)
 
-# 🔴 시청자 API. **인증이 없다** — 인터넷에 그대로 열린다. 경로는 전부 `/api/watch/` 로 시작하고,
-# 읽기는 발행된 것만 준다(watch.py 머리 주석). 스튜디오 엔드포인트를 실수로 여기 넣으면
-# 무인증으로 새므로, `tests/http/test_api_auth.py` 가 두 라우터의 경로 접두사를 검사한다.
-app.include_router(watch.router)
+# 🔴 `/api/**` 라우터는 위의 하나뿐이다. 시청자용 공개 라우터(`/api/watch/**`, 인증 없음)는 2026-11-30 에
+# 걷어냈다(update_plan D17) — 인증 없는 데이터 경로는 0개다. 여기에 라우터를 하나 더 붙이면 그 순간
+# 무인증으로 열리고, `tests/http/test_api_auth.py` 가 "앱의 /api/** 는 전부 스튜디오 라우터 소속" 으로 막는다.
 
 
 # ---------------------------------------------------------------- 프론트
@@ -173,7 +172,7 @@ def spa(full_path: str) -> Any:
     if found:
         return FileResponse(found)
     # 🔴 빌드 산출물(assets/)이 없으면 index.html 이 아니라 404 다(2026-10-24). 재배포 전에 열어 둔 탭은
-    # 옛 해시의 조각(`assets/WatchApp-옛해시.js`)을 부르는데, 여기에 index.html 을 200 으로 주면
+    # 옛 해시의 조각(`assets/StudioApp-옛해시.js`)을 부르는데, 여기에 index.html 을 200 으로 주면
     # 브라우저가 HTML 을 JS 로 읽다 실패하고 화면이 하얗게 남았다 — 새로고침해야만 나왔다.
     # 404 여야 프론트가 "조각을 못 받았다" 로 알아듣고 새로 불러온다(web/src/App.tsx lazyPage).
     if full_path.startswith("assets/"):

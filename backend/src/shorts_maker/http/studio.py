@@ -8,9 +8,9 @@
 한 주제가 길어지면 하위 라우터로 가른다(`http/youtube.py`). 하위 라우터는 이 라우터에 붙어서 같은
 인증을 받는다 — 아래 `router.include_router` 주석.
 
-시청자용 공개 API(`/api/watch/**`, tease §7-1) 는 M3 에서 **별도 라우터**(watch.py) 로
-붙는다. 여기 넣으면 인증이 걸려 시청자가 못 쓰고, 저기 넣을 걸 여기 넣는 실수는 위 테스트가
-잡지 못한다 — 공개 라우터에는 발행된 것만 읽는 조건이 따로 있다.
+🔴 `/api/**` 라우터는 이것 하나다. 시청자용 공개 라우터(`/api/watch/**`)와 우리 페이지 발행 · 좋아요 ·
+퍼널은 2026-11-30 에 걷어냈다(update_plan D17) — 숏폼은 유튜브 업로드로 나가고(`http/youtube.py`)
+인증 없는 데이터 경로는 0개다.
 
 `deps.cfg` 는 **속성으로** 읽는다(`deps.cfg.xxx`). 값을 import 해 오면 테스트의 교체가
 반영되지 않는다(deps.py 주석).
@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 
 from .. import pricing, standards
 from ..adapters import ytdlp, ffmpeg
-from ..answers import answer, clusters, events, livechat, reactions, report, suggest
+from ..answers import answer, clusters, livechat, reactions, report
 from . import auth, deps, layouts, prompt_catalog, youtube
 from ..pipeline import (
     captions, concepts, cutting, ideas, ingest, media, orchestrate, overview, ranking, render, segmentation, stt,
@@ -83,8 +83,12 @@ def list_sources() -> list[dict]:
                         where qc.source_id = s.id and qc.status = 'OPEN') as open_cluster_count,
                       (select count(*) from clips cl join runs r on r.id = cl.run_id
                         where r.source_id = s.id) as clip_count,
-                      (select count(*) from clips cl join runs r on r.id = cl.run_id
-                        where r.source_id = s.id and cl.published_at is not null) as published_clip_count
+                      -- 그중 유튜브에 올린 적이 있는 숏폼 수. 🔴 업로드 행이 아니라 **클립**을 센다 — 한 클립을
+                      -- 비공개로 시험한 뒤 다시 올리면 행이 둘이다. 클립이 지워져 clip_id 가 null 인 기록은 뺀다
+                      -- (지금 목록에 없는 숏폼이다). 2026-11-30 까지 이 자리는 우리 페이지 발행 수였다.
+                      (select count(distinct u.clip_id) from clip_uploads u
+                        where u.source_id = s.id and u.status = 'DONE'
+                          and u.clip_id is not null) as uploaded_clip_count
                from sources s order by s.id desc""",
         )
 
@@ -249,7 +253,7 @@ class ReviewIn(BaseModel):
 
 
 class ClipPatchIn(BaseModel):
-    """숏폼 제목. 시청자 목록에서 보이는 문장이라 크리에이터가 고칠 수 있어야 한다."""
+    """숏폼 제목. 공개 탭 카드에 보이고 유튜브에 올릴 때 제목의 출발점이라 크리에이터가 고칠 수 있어야 한다."""
 
     title: str = Field(min_length=1, max_length=200)
 
@@ -307,38 +311,6 @@ def add_source(body: SourceIn) -> dict:
         except ingest.IngestError as exc:
             raise HTTPException(400, str(exc)) from exc
     return {"sourceId": source_id}
-
-
-@router.post("/sources/{source_id}/publish")
-def publish_source(source_id: int) -> dict:
-    """시청자 화면(`/watch`)의 목록에 이 영상을 노출한다.
-
-    🔴 발행하지 않은 영상은 공개 API 에서 **404** 다 — 목록에서 빠지는 게 아니라 존재를 알리지
-    않는다(watch.py). 그래서 이 토글이 시청자 면 전체의 스위치다.
-
-    아직 처리 중(RUNNING)이거나 실패한 영상은 발행하지 않는다 — 길이도 모르는 영상이 목록에
-    뜬다. 임베드 id 가 없어도 발행은 막지 않는다(질문만 받는 영상이 있을 수 있다). 화면이 경고한다.
-    """
-    with connect() as conn:
-        found = conn.execute("select status from sources where id = %s", (source_id,)).fetchone()
-        if found is None:
-            raise HTTPException(404, "source not found")
-        if found["status"] != "DONE":
-            raise HTTPException(409, f"등록이 끝나지 않았습니다 (status={found['status']})")
-        conn.execute("update sources set published = true, updated_at = now() where id = %s", (source_id,))
-        conn.commit()
-    return {"published": True}
-
-
-@router.post("/sources/{source_id}/unpublish")
-def unpublish_source(source_id: int) -> dict:
-    """목록에서 내린다. 쌓인 질문과 좋아요는 그대로 남는다 — 다시 발행하면 그대로 보인다."""
-    with connect() as conn:
-        if conn.execute("select 1 from sources where id = %s", (source_id,)).fetchone() is None:
-            raise HTTPException(404, "source not found")
-        conn.execute("update sources set published = false, updated_at = now() where id = %s", (source_id,))
-        conn.commit()
-    return {"published": False}
 
 
 @router.get("/media")
@@ -739,21 +711,6 @@ def list_clusters(source_id: int) -> dict:
         return {"clusters": found, "unclustered": clusters.unclustered(conn, source_id)}
 
 
-@router.get("/sources/{source_id}/insights")
-def source_insights(source_id: int) -> dict:
-    """숏폼별 퍼널 — 재생 → 완주 → CTA → 원본 이동 → 원본 재생 (tease §9, update_plan M6b).
-
-    이 화면이 존재하는 이유는 이 제품의 주장을 데이터로 뒷받침하는 것이다. "숏폼이 원본
-    유입을 만든다"는 `viewer_events` 에 쌓인 행 없이는 말할 수 없다.
-
-    🔴 세는 단위는 **사람 수**이고 비율은 계산하지 않는다 — 근거는 `events.funnel` 주석.
-    """
-    with connect() as conn:
-        if conn.execute("select 1 from sources where id = %s", (source_id,)).fetchone() is None:
-            raise HTTPException(404, "source not found")
-        return events.funnel(conn, source_id)
-
-
 @router.get("/sources/{source_id}/report")
 def source_report(source_id: int) -> dict:
     """**회차 리포트** — 이 설명회가 답한 것과 답하지 않은 것 (기획서 §05-③).
@@ -850,7 +807,7 @@ def patch_clip(clip_id: int, body: ClipPatchIn) -> dict:
     """제목을 고친다.
 
     🔴 기본값은 질문(답하기 경로) 또는 구간 설명(기준 경로)이지만 둘 다 제목으로 쓰라고 쓴 문장이
-    아니다. 시청자 목록에 그대로 보이므로 고칠 길이 있어야 한다.
+    아니다. 공개 탭 카드와 유튜브 업로드 제목 칸에 그대로 들어가므로 고칠 길이 있어야 한다.
     """
     # 🔴 공백만 있는 제목은 min_length 를 통과한다. 그대로 저장하면 빈 문자열이 남아 목록에서
     # 제목 자리가 사라지고, "제목이 없는 것"과 "빈 제목"이 구분되지 않는다.
@@ -866,62 +823,6 @@ def patch_clip(clip_id: int, body: ClipPatchIn) -> dict:
             raise HTTPException(404, "clip not found")
         conn.commit()
     return dict(row)
-
-
-@router.post("/clips/{clip_id}/publish")
-def publish_clip(clip_id: int) -> dict:
-    """🔴 발행하면 이 클립이 시청자에게 보인다(`/api/watch/clips/{id}/file`).
-
-    렌더되지 않은 클립은 발행하지 않는다 — 목록에 떴는데 재생이 안 되는 게 최악이다.
-    """
-    with connect() as conn:
-        clip = conn.execute(
-            "select rendered, question_cluster_id from clips where id = %s", (clip_id,)
-        ).fetchone()
-        if clip is None:
-            raise HTTPException(404, "clip not found")
-        if not clip["rendered"]:
-            raise HTTPException(409, "아직 렌더되지 않은 클립입니다")
-        conn.execute(
-            "update clips set published_at = now() where id = %s and published_at is null",
-            (clip_id,),
-        )
-        if clip["question_cluster_id"]:
-            try:
-                clusters.transition(conn, clip["question_cluster_id"], "PUBLISHED")
-            except clusters.ClusterError as exc:
-                # 이미 PUBLISHED 인 클러스터를 다시 발행하는 건 오류가 아니다 — 클립만 갱신한다.
-                if "REVIEW" not in str(exc):
-                    raise HTTPException(400, str(exc)) from exc
-        conn.commit()
-        # 🔴 발행이 **먼저** 커밋됐다. 추천용 색인(update_plan D13)이 실패해도 발행은 되돌리지 않는다 —
-        # 크리에이터의 행동을 임베딩 할당량에 묶지 않는다. 빠진 것은 `sm answers index-clips` 로 채운다.
-        try:
-            indexed = suggest.index_clip(conn, deps.cfg, clip_id) == "indexed"
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            indexed = False
-    return {"published": True, "indexed": indexed}
-
-
-@router.post("/clips/{clip_id}/unpublish")
-def unpublish_clip(clip_id: int) -> dict:
-    """시청자 화면에서 내린다. 클립과 판정 이력은 남는다."""
-    with connect() as conn:
-        clip = conn.execute(
-            "select question_cluster_id from clips where id = %s", (clip_id,)
-        ).fetchone()
-        if clip is None:
-            raise HTTPException(404, "clip not found")
-        conn.execute("update clips set published_at = null where id = %s", (clip_id,))
-        if clip["question_cluster_id"]:
-            try:
-                clusters.transition(conn, clip["question_cluster_id"], "REVIEW")
-            except clusters.ClusterError:
-                pass  # 이미 REVIEW 이하면 그대로 둔다
-        conn.commit()
-    return {"published": False}
 
 
 @router.get("/prompts")
@@ -974,7 +875,7 @@ def patch_source(source_id: int, body: SourcePatchIn) -> dict:
     자산이라 다시 나누기 전까지 그대로다. 이후 순위·자르기·후보 생성에는 바로 반영된다.
 
     🔴 **제목이 왜 고칠 수 있어야 하나**: 파일로 등록한 원본의 제목은 파일 이름이다
-    (`media/{name}/register` 가 `path.stem` 을 쓴다). 그게 시청자 화면에 그대로 나가서
+    (`media/{name}/register` 가 `path.stem` 을 쓴다). 그게 화면에 그대로 나가서
     `MVqTWMg4n0o` 같은 것이 사람 앞에 보였다(2026-09-19).
 
     🔴 **유튜브 id 도 같은 이유다.** 파일로 등록한 원본에는 id 가 없어 임베드가 막히는데,
@@ -985,7 +886,7 @@ def patch_source(source_id: int, body: SourcePatchIn) -> dict:
     if "title" in body.model_fields_set:
         title = (body.title or "").strip()
         if not title:
-            # 🔴 제목은 비울 수 없다. 목록과 시청자 화면이 이 값으로 영상을 가리킨다.
+            # 🔴 제목은 비울 수 없다. 목록과 영상 페이지가 이 값으로 영상을 가리킨다.
             raise HTTPException(400, "제목은 비울 수 없습니다")
         updates["title"] = title
     if "context" in body.model_fields_set:
@@ -1081,8 +982,8 @@ def list_jobs() -> list[dict]:
 
 @router.get("/clips/{clip_id}/file")
 def get_clip_file(clip_id: int) -> Any:
-    """스튜디오 프리뷰용. 발행 여부를 보지 않는다 — 시청자용은 M3 의 `/api/watch/clips/{id}/file`
-    이고 그쪽은 `published_at` 이 있어야 준다(tease I1)."""
+    """렌더된 클립 파일. 🔴 클립 파일이 나가는 경로는 이것 하나이고 인증 뒤에 있다 —
+    발행분만 주던 공개 경로(`/api/watch/clips/{id}/file`)는 2026-11-30 에 걷어냈다."""
     with connect() as conn:
         clip = conn.execute("select path, rendered from clips where id = %s", (clip_id,)).fetchone()
     if clip is None or not clip["rendered"] or not clip["path"]:

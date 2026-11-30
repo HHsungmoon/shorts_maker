@@ -3,7 +3,7 @@
 🔴 지키는 것: ① 분석 권한이 있는 연결에서만 돈다 — 없으면 네트워크 전에 이유를 말한다 ② 지금 연결된 채널에
 올린 것만 읽는다 ③ 유튜브에서 사라진 숏폼은 분석을 부르지 않고 "찾을 수 없음" ④ 분석이 비어 있으면 0 이 아니라
 없음(None)이다 ⑤ 다시 가져오면 덮어쓴다(같은 날 두 줄 없음) ⑥ 중간에 실패하면 아무것도 바꾸지 않는다 ⑦ 성공도
-실패도 `stage_calls` 에 남는다 ⑧ 우리 시청자 퍼널(viewer_events)과 섞지 않는다.
+실패도 `stage_calls` 에 남는다 ⑧ 우리 시청자 퍼널(viewer_events — 2026-11-30 에 걷어냈다)을 읽지 않는다.
 """
 
 import datetime as dt
@@ -180,7 +180,8 @@ class ViewTest(StatsTestCase):
 class SeparationTest(StatsTestCase):
     def test_it_does_not_read_our_viewer_funnel(self):
         # 🔴 사용자 결정(2026-11-01): 시청자 페이지는 없어질 수 있다. 유튜브 성과는 우리 퍼널과 섞지 않는다.
-        # 머리 주석은 그 이유를 적느라 이름을 말한다 — 코드만 본다.
+        # 2026-11-30 에 그 퍼널(테이블 · 모듈)을 걷어냈다 — 이 테스트는 이제 "그 이름이 코드에 다시 들어오지
+        # 않는다" 를 지킨다. 머리 주석은 그 경위를 적느라 이름을 말한다 — 코드만 본다.
         code = inspect.getsource(youtube_stats).replace(youtube_stats.__doc__, "")
         self.assertNotIn("viewer_events", code)
         modules = {getattr(value, "__name__", "") for value in vars(youtube_stats).values()}

@@ -11,7 +11,7 @@
 그리고 **크리에이터가 트리거한다**(update_plan D11). 질문이 들어올 때마다 부르지 않는다 —
 공개 경로에서 요청마다 유료 API 를 부르면 그게 공격면이고, 제품 정의상 "취합"은 크리에이터의 행동이다.
 
-재집계는 **증분**이다. `cluster_id` 가 이미 있는 질문은 건드리지 않는다 — 원문도, 소속도, 좋아요도
+재집계는 **증분**이다. `cluster_id` 가 이미 있는 질문은 건드리지 않는다 — 원문도, 소속도
 그대로다(불변식 I12). 그래서 몇 번을 눌러도 안전하다.
 """
 
@@ -32,10 +32,10 @@ TRANSITIONS: dict[str, frozenset[str]] = {
     "OPEN": frozenset({"IN_PROGRESS"}),
     # 파이프라인이 끝났거나(REVIEW), 답할 구간이 없거나(UNANSWERABLE), 잡이 죽어 되돌린다(OPEN)
     "IN_PROGRESS": frozenset({"REVIEW", "UNANSWERABLE", "OPEN"}),
-    # 사람이 보고 발행하거나 거절한다
-    "REVIEW": frozenset({"PUBLISHED", "DECLINED"}),
-    # 발행 취소
-    "PUBLISHED": frozenset({"REVIEW"}),
+    # 사람이 보고 거절한다. 🔴 REVIEW 가 "만든 숏폼이 있다" 의 끝 상태다 — PUBLISHED 는 2026-11-30 에 없앴다
+    # (우리 페이지 발행이 그 상태의 유일한 뜻이었다, 마이그레이션 025). 유튜브에 올렸는지는 상태가 아니라
+    # `clip_uploads` 가 말한다(`clip_of` 의 `uploaded`) — 한 클립을 여러 번 올릴 수 있어 상태 하나에 담기지 않는다.
+    "REVIEW": frozenset({"DECLINED"}),
     # 다시 열기
     "DECLINED": frozenset({"OPEN"}),
     "UNANSWERABLE": frozenset({"OPEN"}),
@@ -103,39 +103,38 @@ def reopen_stuck(conn: psycopg.Connection) -> int:
 # ---------------------------------------------------------------- 수요 집계
 
 def demand(conn: psycopg.Connection, source_id: int) -> list[dict]:
-    """클러스터별 질문 수와 좋아요 합. 🔴 **세는 건 SQL 이다** — LLM 에게 시키지 않는다.
+    """클러스터별 질문 수. 🔴 **세는 건 SQL 이다** — LLM 에게 시키지 않는다.
 
-    좋아요는 클러스터가 아니라 질문에 붙어 있어서(재집계에도 보존된다) 여기서 합산한다.
+    순서는 묶인 질문이 많은 순이다. 좋아요로 한 번 더 가르던 것은 2026-11-30 에 뺐다 — 좋아요는 우리 시청자
+    페이지에만 있던 것이고(로컬 실측 0행) 그 페이지와 함께 걷어냈다. 동률은 먼저 생긴 묶음이 위다.
     """
     rows = conn.execute(
         """select c.*,
                   count(distinct q.id) as question_count,
-                  count(l.id) as like_count,
                   -- 🔴 이 묶음을 그 상태로 만든 이유. UNANSWERABLE 이 왜 그렇게 됐는지가 여기 있다.
                   -- 안 보여주면 크리에이터는 "답할 구간 없음" 이라는 딱지만 보고 이유를 알 수 없다.
                   max(r.ranked ->> 'reason') as run_note,
                   max(r.error) as run_error
            from question_clusters c
            left join questions q on q.cluster_id = c.id
-           left join question_likes l on l.question_id = q.id
            left join runs r on r.id = c.run_id
            where c.source_id = %s
            group by c.id
-           order by question_count desc, like_count desc, c.id""",
+           order by question_count desc, c.id""",
         (source_id,),
     ).fetchall()
     return [dict(r) for r in rows]
 
 
 def questions_of(conn: psycopg.Connection, cluster_id: int) -> list[dict]:
-    """묶음의 질문 원문 + 좋아요 수 + 유튜브 댓글이면 거기 단 최근 답글(tease §7-5)."""
+    """묶음의 질문 원문 + 유튜브 댓글이면 거기 단 최근 답글(tease §7-5). 들어온 순서대로."""
     rows = conn.execute(
-        """select q.id, q.text, q.created_at, q.origin, q.asked_at_sec, count(l.id) as likes,
+        """select q.id, q.text, q.created_at, q.origin, q.asked_at_sec,
                   (select jsonb_build_object('status', r.status, 'video_id', r.video_id,
                                              'youtube_comment_id', r.youtube_comment_id, 'error', r.error)
                      from question_replies r where r.question_id = q.id order by r.id desc limit 1) as reply
-           from questions q left join question_likes l on l.question_id = q.id
-           where q.cluster_id = %s group by q.id order by likes desc, q.id""",
+           from questions q
+           where q.cluster_id = %s order by q.id""",
         (cluster_id,),
     ).fetchall()
     out = [dict(r) for r in rows]
@@ -152,11 +151,16 @@ def clip_of(conn: psycopg.Connection, cluster_id: int) -> dict | None:
     """이 묶음에 답한 클립 하나 + 최신 judge 소견.
 
     묶음당 클립은 하나다(다시 답하면 새 run 이 생기고 최신 것을 본다). judge 판정을 함께 주는
-    이유는 크리에이터가 **발행 전에** 그걸 보고 판단해야 하기 때문이다 — 자립하지 않는다고
-    판정된 클립이 조용히 발행되면 시청자가 먼저 발견한다.
+    이유는 크리에이터가 **올리기 전에** 그걸 보고 판단해야 하기 때문이다 — 자립하지 않는다고
+    판정된 클립이 조용히 유튜브에 올라가면 시청자가 먼저 발견한다.
+
+    `uploaded` 는 이 클립을 유튜브에 올린 적이 있는지다(`clip_uploads` 의 DONE). 묶음 상태 PUBLISHED 가
+    하던 "나갔다" 표시를 2026-11-30 부터 이것이 한다 — 올린 기록이 사실이고, 상태로 따로 적으면 둘이 어긋난다.
     """
     clip = conn.execute(
-        """select c.id, c.rendered, c.published_at, c.total_sec, c.reason, c.score, c.run_id
+        """select c.id, c.rendered, c.total_sec, c.reason, c.score, c.run_id,
+                  exists(select 1 from clip_uploads u
+                          where u.clip_id = c.id and u.status = 'DONE') as uploaded
            from clips c where c.question_cluster_id = %s order by c.id desc limit 1""",
         (cluster_id,),
     ).fetchone()
@@ -223,10 +227,10 @@ def candidates_of(conn: psycopg.Connection, run_id: int | None) -> list[dict]:
 
 def unclustered(conn: psycopg.Connection, source_id: int) -> list[dict]:
     rows = conn.execute(
-        """select q.id, q.text, q.created_at, q.origin, q.asked_at_sec, count(l.id) as likes
-           from questions q left join question_likes l on l.question_id = q.id
+        """select q.id, q.text, q.created_at, q.origin, q.asked_at_sec
+           from questions q
            where q.source_id = %s and q.cluster_id is null
-           group by q.id order by q.id""",
+           order by q.id""",
         (source_id,),
     ).fetchall()
     return [dict(r) for r in rows]

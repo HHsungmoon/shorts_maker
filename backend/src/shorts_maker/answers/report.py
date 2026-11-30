@@ -8,7 +8,7 @@
 
   ① **이 영상이 답하지 않은 질문** — 수요 순. 판정이 남긴 **이유**를 함께 준다.
      "답할 구간 없음" 딱지만으로는 영상이 정말 안 다룬 건지 검색이 빗나간 건지 알 수 없다.
-  ② **답한 질문** — 무엇이 숏폼이 됐는지. 발행 여부까지.
+  ② **답한 질문** — 무엇이 숏폼이 됐는지. 유튜브에 올렸는지까지.
   ③ **시청자 반응** — 유튜브 감상 댓글 원문 전부와 AI 요약(tease §3-6, 2026-11-01, `answers/reactions.py`).
      질문이 아닌 댓글도 "이 회차가 어떻게 받아들여졌나" 를 말한다 — 윗선에 보내는 산출물에 같이 실린다.
   ④ **비용** — 🔴 **회차 준비와 질문 답변을 가른다.** 전사·분할은 영상당 한 번이고
@@ -36,7 +36,7 @@ def _questions(conn: psycopg.Connection, cluster_id: int) -> list[str]:
 def build(conn: psycopg.Connection, cfg: config.Config, source_id: int) -> dict:
     """이 영상의 회차 리포트."""
     source = conn.execute(
-        "select id, title, channel, duration_sec, published from sources where id = %s",
+        "select id, title, channel, duration_sec from sources where id = %s",
         (source_id,),
     ).fetchone()
     if source is None:
@@ -54,7 +54,6 @@ def build(conn: psycopg.Connection, cfg: config.Config, source_id: int) -> dict:
                 "clusterId": cluster["id"],
                 "question": cluster["canonical_text"],
                 "askedBy": cluster["question_count"],
-                "likes": cluster["like_count"],
                 # 🔴 왜 답하지 못했는지. 이게 리포트의 값이다 — 목록만 주면 크리에이터는
                 # 다음 회차에 무엇을 준비해야 할지 알 수 없다.
                 "reason": cluster["run_note"],
@@ -62,23 +61,24 @@ def build(conn: psycopg.Connection, cfg: config.Config, source_id: int) -> dict:
                 "suggestedSourceId": cluster["suggested_source_id"],
                 "texts": _questions(conn, cluster["id"]),
             })
-        # 수요 순. 같으면 좋아요 순(demand 가 이미 그렇게 준다).
+        # 수요 순(demand 가 이미 그렇게 준다).
         return out
 
     answered = []
     for cluster in found:
-        if cluster["status"] not in ("REVIEW", "PUBLISHED"):
+        # 만든 숏폼이 있는 상태는 REVIEW 하나다(PUBLISHED 는 2026-11-30 에 없앴다 — clusters.TRANSITIONS).
+        if cluster["status"] != "REVIEW":
             continue
         clip = clusters.clip_of(conn, cluster["id"])
         answered.append({
             "clusterId": cluster["id"],
             "question": cluster["canonical_text"],
             "askedBy": cluster["question_count"],
-            "likes": cluster["like_count"],
             "clipId": clip["id"] if clip else None,
             "totalSec": clip["total_sec"] if clip else None,
             "parts": len(clip["parts"]) if clip else 0,
-            "published": bool(clip and clip["published_at"]),
+            # 유튜브에 올린 적이 있나(clip_uploads 의 DONE). 우리 페이지 발행 여부(published)가 있던 자리다.
+            "uploaded": bool(clip and clip["uploaded"]),
         })
 
     total_questions = conn.execute(
@@ -92,7 +92,7 @@ def build(conn: psycopg.Connection, cfg: config.Config, source_id: int) -> dict:
     return {
         "source": {
             "id": source["id"], "title": source["title"], "channel": source["channel"],
-            "durationSec": source["duration_sec"], "published": source["published"],
+            "durationSec": source["duration_sec"],
         },
         "summary": {
             "questions": total_questions,

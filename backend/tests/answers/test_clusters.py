@@ -1,10 +1,10 @@
 """클러스터 상태 기계와 [집계].
 
 여기서 지키는 것:
-  1. 🔴 상태 전이는 표에 있는 것만. **36칸을 전부** 확인한다 — 몇 개만 보면 새로 추가한 전이가
-     조용히 통과한다
+  1. 🔴 상태 전이는 표에 있는 것만. **25칸을 전부** 확인한다 — 몇 개만 보면 새로 추가한 전이가
+     조용히 통과한다. (2026-11-30 에 PUBLISHED 를 없애 6×6 이 5×5 가 됐다 — update_plan D17)
   2. 🔴 LLM 은 대표 문장만 짓는다. 소속은 코사인이, 개수는 SQL 이 정한다
-  3. 🔴 재집계는 증분이다 — 이미 묶인 질문의 소속과 좋아요는 그대로다(불변식 I12)
+  3. 🔴 재집계는 증분이다 — 이미 묶인 질문의 원문과 소속은 그대로다(불변식 I12)
 
 Gemini 는 부르지 않는다(mock). 임베딩도 마찬가지 — 여기서 검증하는 건 모델 품질이 아니라
 **배정 규칙**이다. θ 를 넘기면 붙고 아니면 안 붙는가.
@@ -34,8 +34,8 @@ class ClusterTestCase(DbTestCase):
         self.addCleanup(self._tmp.cleanup)
         self.cfg = make_config(Path(self._tmp.name))
         self.source_id = self.conn.execute(
-            "insert into sources (title, content_type, path, fingerprint, status, published)"
-            " values ('강연', 'LECTURE', 'a.mp4', 'sha256:a', 'DONE', true) returning id"
+            "insert into sources (title, content_type, path, fingerprint, status)"
+            " values ('강연', 'LECTURE', 'a.mp4', 'sha256:a', 'DONE') returning id"
         ).fetchone()["id"]
         self.conn.commit()
 
@@ -62,7 +62,7 @@ class ClusterTestCase(DbTestCase):
 
 
 class TransitionTableTest(ClusterTestCase):
-    """🔴 6×6 = 36칸. 표에 있는 것만 통과하고 나머지는 전부 거부돼야 한다."""
+    """🔴 5×5 = 25칸. 표에 있는 것만 통과하고 나머지는 전부 거부돼야 한다."""
 
     def test_every_pair_matches_the_table(self):
         for source in clusters.STATUSES:
@@ -89,10 +89,38 @@ class TransitionTableTest(ClusterTestCase):
         for status in clusters.STATUSES:
             self.assertIn(f"'{status}'", rows["def"])
 
+    def test_the_schema_allows_no_status_the_table_does_not_know(self):
+        # 위 테스트의 반대 방향. 🔴 CHECK 에만 남은 상태는 누가 SQL 로 넣는 순간 **빠져나올 길이 없는 행**이 된다 —
+        # 전이 표에 그 상태가 없어 transition() 이 KeyError 로 죽는다. 2026-11-30 에 PUBLISHED 를 표에서 빼면서
+        # 마이그레이션 025 가 CHECK 에서도 함께 뺐는지를 여기서 본다.
+        import re
+
+        definition = self.conn.execute(
+            """select pg_get_constraintdef(oid) as def from pg_constraint
+               where conrelid = 'question_clusters'::regclass and conname like '%%status%%'"""
+        ).fetchone()["def"]
+        self.assertEqual(set(re.findall(r"'([A-Z_]+)'", definition)), set(clusters.STATUSES))
+
+    def test_published_is_gone(self):
+        # 우리 페이지 발행을 걷어냈다(update_plan D17). 만든 숏폼이 있는 끝 상태는 REVIEW 다.
+        self.assertNotIn("PUBLISHED", clusters.STATUSES)
+        cluster_id = self.cluster(status="REVIEW")
+        with self.assertRaises(clusters.ClusterError):
+            clusters.transition(self.conn, cluster_id, "PUBLISHED")
+        self.conn.rollback()
+        with self.assertRaises(psycopg.errors.CheckViolation):
+            self.conn.execute(
+                "update question_clusters set status = 'PUBLISHED' where id = %s", (cluster_id,)
+            )
+        self.conn.rollback()
+        self.assertEqual(self.status_of(cluster_id), "REVIEW")
+
     def test_a_rejected_transition_changes_nothing_else(self):
+        # OPEN → REVIEW 는 표에 없다(답하기를 거치지 않고 검토로 갈 수 없다). 있는 상태로의 **허용되지 않은**
+        # 전이여야 이 테스트가 뜻이 있다 — 없는 상태는 `test_an_unknown_status_is_refused` 가 본다.
         cluster_id = self.cluster(status="OPEN")
         with self.assertRaises(clusters.ClusterError):
-            clusters.transition(self.conn, cluster_id, "PUBLISHED", run_id=7)
+            clusters.transition(self.conn, cluster_id, "REVIEW", run_id=7)
         self.conn.rollback()
         row = self.conn.execute(
             "select status, run_id from question_clusters where id = %s", (cluster_id,)
@@ -125,20 +153,60 @@ class TransitionTableTest(ClusterTestCase):
 class DemandTest(ClusterTestCase):
     """🔴 개수는 SQL 이 센다. LLM 에게 시키지 않는다."""
 
-    def test_counts_questions_and_likes_per_cluster(self):
+    def test_counts_questions_per_cluster(self):
         popular = self.cluster("연봉이 어떻게 되나요?")
         quiet = self.cluster("야근 많나요?")
-        first = self.question("연봉은?", popular)
+        self.question("연봉은?", popular)
         self.question("초봉은?", popular)
         self.question("야근?", quiet)
-        for viewer in ("a", "b", "c"):
-            self.conn.execute(
-                "insert into question_likes (question_id, viewer_id) values (%s, %s)", (first, viewer)
-            )
-        self.conn.commit()
         found = {c["id"]: c for c in clusters.demand(self.conn, self.source_id)}
-        self.assertEqual((found[popular]["question_count"], found[popular]["like_count"]), (2, 3))
-        self.assertEqual((found[quiet]["question_count"], found[quiet]["like_count"]), (1, 0))
+        self.assertEqual(found[popular]["question_count"], 2)
+        self.assertEqual(found[quiet]["question_count"], 1)
+        # 좋아요는 2026-11-30 에 없어졌다 — 응답에 그 칸이 남아 있으면 화면이 늘 0 을 그린다.
+        self.assertNotIn("like_count", found[popular])
+
+    def test_equal_demand_keeps_the_older_cluster_first(self):
+        # 좋아요로 가르던 동률을 이제 id 가 가른다. 순서가 흔들리면 목록이 새로고침마다 뒤섞인다.
+        first = self.cluster("연봉이 어떻게 되나요?")
+        second = self.cluster("야근 많나요?")
+        self.question("야근?", second)
+        self.question("연봉은?", first)
+        order = [c["id"] for c in clusters.demand(self.conn, self.source_id)]
+        self.assertEqual(order, [first, second])
+
+    def test_the_clip_says_whether_it_went_to_youtube(self):
+        # 묶음 상태 PUBLISHED 가 하던 "나갔다" 를 올린 기록이 말한다(clip_of 의 uploaded).
+        # 🔴 올리는 중 · 실패한 업로드는 올린 것이 아니다.
+        cluster_id = self.cluster(status="REVIEW")
+        run_id = self.conn.execute(
+            "insert into runs (source_id) values (%s) returning id", (self.source_id,)
+        ).fetchone()["id"]
+        chunk_id = self.conn.execute(
+            "insert into chunks (source_id, idx, start_sec, end_sec, path)"
+            " values (%s, 0, 0, 600, 'c.wav') returning id", (self.source_id,)
+        ).fetchone()["id"]
+        segment_id = self.conn.execute(
+            "insert into segments (chunk_id, idx, start_sec, end_sec, start_utterance_idx,"
+            " end_utterance_idx) values (%s, 0, 0, 30, 0, 3) returning id", (chunk_id,)
+        ).fetchone()["id"]
+        clip_id = self.conn.execute(
+            "insert into clips (run_id, segment_id, start_sec, end_sec, question_cluster_id)"
+            " values (%s, %s, 0, 20, %s) returning id",
+            (run_id, segment_id, cluster_id),
+        ).fetchone()["id"]
+        self.assertFalse(clusters.clip_of(self.conn, cluster_id)["uploaded"])
+        self.conn.execute(
+            "insert into clip_uploads (clip_id, source_id, title, privacy, status, error)"
+            " values (%s, %s, '제목', 'private', 'FAILED', '쿼터')",
+            (clip_id, self.source_id),
+        )
+        self.assertFalse(clusters.clip_of(self.conn, cluster_id)["uploaded"])
+        self.conn.execute(
+            "insert into clip_uploads (clip_id, source_id, title, privacy, status, youtube_video_id)"
+            " values (%s, %s, '제목', 'private', 'DONE', 'vid1')",
+            (clip_id, self.source_id),
+        )
+        self.assertTrue(clusters.clip_of(self.conn, cluster_id)["uploaded"])
 
     def test_demand_is_ordered_by_question_count(self):
         quiet = self.cluster("야근 많나요?")
@@ -284,14 +352,10 @@ class AggregateTest(ClusterTestCase):
         texts = [c["canonical_text"] for c in clusters.demand(self.conn, self.source_id)]
         self.assertEqual(texts, ["연봉이 어느 정도인가요?"])
 
-    def test_reaggregating_leaves_existing_membership_and_likes_alone(self):
+    def test_reaggregating_leaves_existing_membership_alone(self):
         # 불변식 I12. 재집계는 증분이다 — 몇 번을 눌러도 안전해야 크리에이터가 누른다.
         kept = self.cluster("이미 있는 그룹?")
         old_question = self.question("이미 묶인 질문", kept)
-        self.conn.execute(
-            "insert into question_likes (question_id, viewer_id) values (%s, 'a')", (old_question,)
-        )
-        self.conn.commit()
         self.question("새로 들어온 질문")
         self.run_aggregate(
             [],
@@ -304,9 +368,6 @@ class AggregateTest(ClusterTestCase):
             "select text, cluster_id from questions where id = %s", (old_question,)
         ).fetchone()
         self.assertEqual((row["text"], row["cluster_id"]), ("이미 묶인 질문", kept))
-        self.assertEqual(
-            self.conn.execute("select count(*) as n from question_likes").fetchone()["n"], 1
-        )
 
     def test_nothing_happens_and_nothing_is_called_when_there_is_nothing_new(self):
         # 🔴 미분류 질문이 없으면 LLM 도 임베딩도 부르지 않는다 — 버튼 연타가 돈이 되면 안 된다.

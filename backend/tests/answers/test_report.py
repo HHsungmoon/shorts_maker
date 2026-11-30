@@ -30,8 +30,8 @@ class ReportTestCase(DbTestCase):
             price_input_usd_per_1m=1.0, price_output_usd_per_1m=1.0, usd_krw=1000.0,
         )
         self.source_id = self.conn.execute(
-            "insert into sources (title, content_type, path, fingerprint, status, channel, published)"
-            " values ('채용설명회', 'LECTURE', 'a.mp4', 'sha256:a', 'DONE', '원티드', true) returning id"
+            "insert into sources (title, content_type, path, fingerprint, status, channel)"
+            " values ('채용설명회', 'LECTURE', 'a.mp4', 'sha256:a', 'DONE', '원티드') returning id"
         ).fetchone()["id"]
 
     def cluster(self, text: str, status: str = "OPEN", run_id: int | None = None,
@@ -113,15 +113,29 @@ class WhatItContainsTest(ReportTestCase):
             "insert into segments (chunk_id, idx, start_sec, end_sec, start_utterance_idx,"
             " end_utterance_idx) values (%s, 0, 0, 30, 0, 3) returning id", (chunk_id,)
         ).fetchone()["id"]
-        self.conn.execute(
+        clip_id = self.conn.execute(
             """insert into clips (run_id, segment_id, question_cluster_id, start_sec, end_sec,
                                   total_sec, rendered)
-               values (%s, %s, %s, 0, 30, 26.1, true)""",
+               values (%s, %s, %s, 0, 30, 26.1, true) returning id""",
             (run_id, segment_id, cluster_id),
-        )
+        ).fetchone()["id"]
         row = self.build()["answered"][0]
         self.assertEqual(row["totalSec"], 26.1)
-        self.assertFalse(row["published"])
+        # 유튜브에 올렸는지(clip_uploads 의 DONE). 2026-11-30 까지 이 자리는 우리 페이지 발행 여부였다.
+        self.assertFalse(row["uploaded"])
+        self.conn.execute(
+            "insert into clip_uploads (clip_id, source_id, title, privacy, status, youtube_video_id)"
+            " values (%s, %s, '제목', 'unlisted', 'DONE', 'vid1')",
+            (clip_id, self.source_id),
+        )
+        self.assertTrue(self.build()["answered"][0]["uploaded"])
+
+    def test_the_report_carries_no_likes_or_page_publishing(self):
+        # 좋아요와 우리 페이지 발행은 걷어냈다(update_plan D17). 응답에 칸이 남아 있으면 화면이 늘 0 · 거짓을 그린다.
+        self.cluster("연봉은?", "OPEN")
+        built = self.build()
+        self.assertNotIn("published", built["source"])
+        self.assertNotIn("likes", built["waiting"][0])
 
     def test_questions_not_yet_grouped_are_counted(self):
         # [집계] 를 안 눌렀으면 묶음이 0인데 질문은 있다. 그 상태를 화면이 설명해야 한다.

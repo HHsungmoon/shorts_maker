@@ -8,7 +8,7 @@ import psycopg
 
 from .. import config, doctor
 from ..adapters import ffmpeg, gemini
-from ..answers import clusters, demo, embeddings, suggest
+from ..answers import clusters, demo, embeddings
 from ..pipeline import captions, concepts, cutting, ingest, ranking, render, segmentation, stt, transcripts
 from ..db import store
 
@@ -307,7 +307,7 @@ def _cmd_tease_check(cfg: config.Config, args) -> int:
     if blocked:
         print(f"🔴 {blocked}단계가 막혀 있다. 위 설명을 보고 준비한다.")
     else:
-        print("8단계가 전부 준비됐다.")
+        print(f"{len(steps)}단계가 전부 준비됐다.")
     # 🔴 막힌 게 있어도 0 으로 끝낸다 — 점검 도구가 실패한 게 아니라 **점검 결과를 보고한 것**이다.
     return 0
 
@@ -324,9 +324,9 @@ def _cmd_tease_seed(cfg: config.Config, args) -> int:
         if conn.execute("select 1 from sources where id = %s", (args.source_id,)).fetchone() is None:
             print(f"source {args.source_id} 없음", file=sys.stderr)
             return 2
-        counted = demo.seed(conn, args.source_id, questions, args.likes)
+        counted = demo.seed(conn, args.source_id, questions)
         conn.commit()
-    print(f"질문 {counted['questions']}개 · 좋아요 {counted['likes']}개를 넣었다 ({path.name})")
+    print(f"질문 {counted['questions']}개를 넣었다 ({path.name})")
     print("🔴 [집계]는 하지 않았다 — 그 버튼을 누르는 것이 데모 2단계다.")
     return 0
 
@@ -463,11 +463,6 @@ def main(argv: list[str] | None = None) -> int:
     agg_list.add_argument("source_id", type=int)
     index_p = answers_sub.add_parser("index", help="구간 설명을 검색용으로 임베딩한다 (답하기가 자동으로도 한다 — 미리 채워둘 때 쓴다)")
     index_p.add_argument("source_id", type=int)
-    index_clips_p = answers_sub.add_parser(
-        "index-clips",
-        help="발행된 숏폼의 대사를 추천용으로 임베딩한다 (발행할 때 자동으로도 한다 — 빠진 것을 채울 때 쓴다)",
-    )
-    index_clips_p.add_argument("source_id", type=int, nargs="?", help="비우면 모든 영상")
     ev = answers_sub.add_parser(
         "eval-cluster",
         help="data/questions.json 을 넣고 집계를 돌려 θ 를 튜닝한다 (🔴 실제 API 호출이 나간다)",
@@ -482,14 +477,13 @@ def main(argv: list[str] | None = None) -> int:
     tease_p = sub.add_parser("tease", help="데모 리허설 도구 (준비 점검 · 질문 시드 · 초기화)")
     tease_sub = tease_p.add_subparsers(dest="tease_command", required=True)
 
-    check_p = tease_sub.add_parser("check", help="데모 시나리오 8단계의 전제가 갖춰졌는지 본다")
+    check_p = tease_sub.add_parser("check", help="스튜디오에서 보여줄 단계들의 전제가 갖춰졌는지 본다")
     check_p.add_argument("source_id", type=int)
 
-    seed_p = tease_sub.add_parser("seed", help="질문을 좋아요와 함께 미리 넣는다 (집계는 하지 않는다)")
+    seed_p = tease_sub.add_parser("seed", help="질문을 미리 넣는다 (집계는 하지 않는다)")
     seed_p.add_argument("source_id", type=int)
     seed_p.add_argument("--file", default=None, help="질문 파일 (기본: data/questions.json)")
     seed_p.add_argument("--limit", type=int, default=None, help="앞에서 이만큼만")
-    seed_p.add_argument("--likes", type=int, default=3, help="그룹 첫 질문의 좋아요 수 (기본 3)")
 
     unseed_p = tease_sub.add_parser(
         "unseed", help="시드한 질문만 지운다 (진짜 시청자 질문은 남는다)")
@@ -565,13 +559,13 @@ def _cmd_answers_list(cfg: config.Config, args) -> int:
         found = clusters.demand(conn, args.source_id)
         loose = clusters.unclustered(conn, args.source_id)
         if not found and not loose:
-            print(f"source {args.source_id} 에 질문이 없다 — 시청자 화면(/watch)에서 남기거나 `sm answers eval-cluster`")
+            print(f"source {args.source_id} 에 질문이 없다 — 스튜디오에서 댓글 · 채팅 질문을 가져오거나 `sm answers eval-cluster`")
             return 1
         for cluster in found:
             print(f"\n[{cluster['id']}] {cluster['canonical_text']}")
-            print(f"     질문 {cluster['question_count']} · 좋아요 {cluster['like_count']} · {cluster['status']}")
+            print(f"     질문 {cluster['question_count']} · {cluster['status']}")
             for question in clusters.questions_of(conn, cluster["id"]):
-                print(f"       ♥{question['likes']} {question['text']}")
+                print(f"       {question['text']}")
         if loose:
             print(f"\n아직 안 묶인 질문 {len(loose)}개 — `sm answers aggregate {args.source_id}`")
             for question in loose:
@@ -584,18 +578,6 @@ def _cmd_answers_index(cfg: config.Config, args) -> int:
         added = embeddings.index_segments(conn, cfg, args.source_id)
     print(f"구간 임베딩 {added}개 새로 만듦 (이미 있던 것은 건너뜀)")
     return 0
-
-
-def _cmd_answers_index_clips(cfg: config.Config, args) -> int:
-    """발행 숏폼 추천의 색인을 채운다(update_plan D13). 발행할 때 실패했거나 기능 전에 발행된 것."""
-    with store.connect(cfg.database_url) as conn:
-        counted = suggest.index_published(conn, cfg, args.source_id)
-    print(
-        f"새로 색인 {counted['indexed']} · 대사 없음 {counted['empty']} · "
-        f"실패 {counted['failed']} (이미 있던 것은 건너뜀)"
-    )
-    # 실패가 있으면 1 — 스크립트에서 "다 채워졌나" 를 종료 코드로 알 수 있게.
-    return 1 if counted["failed"] else 0
 
 
 def _cmd_answers_eval(cfg: config.Config, args) -> int:
@@ -748,8 +730,6 @@ def _dispatch(parser: argparse.ArgumentParser, cfg: config.Config, args) -> int:
             return _cmd_answers_list(cfg, args)
         if args.answers_command == "index":
             return _cmd_answers_index(cfg, args)
-        if args.answers_command == "index-clips":
-            return _cmd_answers_index_clips(cfg, args)
         if args.answers_command == "eval-cluster":
             return _cmd_answers_eval(cfg, args)
     if args.command == "tease":

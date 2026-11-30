@@ -80,7 +80,7 @@ def begin_source(
 
     `youtube_id`·`channel` 은 유튜브에서 받은 경우에만 채워진다(`ytdlp.probe` 가 준다).
     🔴 `origin` 문자열을 나중에 파싱해서 되찾지 않는다 — 형식이 바뀌면 조용히 깨진다.
-    id 가 있어야 시청자 화면이 임베드 플레이어를 띄우고, channel 이 있어야 채널 횡단 검색(tease §5-3 b)
+    id 가 있어야 자막 · 댓글 · 채팅을 유튜브에서 받아 오고, channel 이 있어야 채널 횡단 검색(tease §5-3 b)
     의 범위를 정할 수 있다.
 
     같은 경로의 행이 이미 있으면: DONE 이면 그대로 재사용(`reused=True`), 그 외(FAILED · 죽은

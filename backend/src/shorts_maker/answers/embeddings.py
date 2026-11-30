@@ -136,7 +136,7 @@ def index_segments(conn: psycopg.Connection, cfg: config.Config, source_id: int)
     """이 원본의 구간 설명을 검색 대상으로 임베딩한다. 이미 된 것은 건너뛴다.
 
     **자동 경로는 따로 있다** — `retrieval.ensure_indexed`(답하는 그 영상)와
-    `retrieval.ensure_siblings_indexed`(같은 채널의 발행된 다른 영상)가 검색 직전에 만든다.
+    `retrieval.ensure_siblings_indexed`(같은 채널의 다른 영상)가 검색 직전에 만든다.
     segmentation 에 매달지 않은 이유는 그 함수들 주석에 있다(임베딩 실패가 구간 분할 실패가 된다).
 
     이 함수는 `sm answers index` 가 쓴다 — 데모 전에 미리 만들어 두거나, 자동 경로가 할당량으로

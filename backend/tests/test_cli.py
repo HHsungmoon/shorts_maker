@@ -268,8 +268,8 @@ class TeaseCliTest(unittest.TestCase):
         self.cfg = make_config(Path(self._dir.name))
         with store.connect(self.url) as conn:
             self.source_id = conn.execute(
-                "insert into sources (title, content_type, path, fingerprint, status, published)"
-                " values ('설명회', 'LECTURE', 'a.mp4', 'sha256:a', 'DONE', true) returning id"
+                "insert into sources (title, content_type, path, fingerprint, status)"
+                " values ('설명회', 'LECTURE', 'a.mp4', 'sha256:a', 'DONE') returning id"
             ).fetchone()["id"]
             conn.commit()
 
@@ -292,11 +292,20 @@ class TeaseCliTest(unittest.TestCase):
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         return path
 
-    def test_check_prints_all_eight_steps(self):
+    def test_check_prints_all_five_steps(self):
+        # 8단계에서 시청자 화면에 기대던 셋이 빠졌다(2026-11-30, update_plan D17).
         code, output = self.run_cli(["tease", "check", str(self.source_id)])
         self.assertEqual(code, 0)
-        for step in range(1, 9):
-            self.assertIn(f"{step}.", output)
+        for step in range(1, 6):
+            self.assertIn(f"] {step}. ", output)
+        self.assertNotIn("] 6. ", output)
+
+    def test_seed_no_longer_takes_likes(self):
+        # 좋아요를 걷어내며 `--likes` 도 없앴다. 옛 리허설 스크립트가 그대로 돌면 argparse 가 2 로 끊는다 —
+        # 조용히 무시하면 "좋아요가 붙은 줄 알았는데 안 붙은" 채로 무대에 선다.
+        with self.assertRaises(SystemExit) as stopped:
+            self.run_cli(["tease", "seed", str(self.source_id), "--likes", "3"])
+        self.assertEqual(stopped.exception.code, 2)
 
     def test_check_succeeds_even_when_steps_are_blocked(self):
         # 🔴 점검 도구가 실패한 게 아니라 결과를 보고한 것이다. 0 이 아니면 스크립트가 멈춘다.

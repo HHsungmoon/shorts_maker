@@ -5,8 +5,9 @@
 
   1. `_best_elsewhere` 는 **이미 임베딩된** 구간만 본다. 자동 인덱싱이 답하는 그 영상에만
      걸려 있어서, 다른 편을 손으로 인덱싱하지 않으면 일반 문구가 떴다
-  2. 발행되지 않은 영상을 골라 저장하면 시청자 화면이 그걸 버린다(`and s.published`) —
-     DB 엔 추천이 있는데 화면엔 안 보인다
+  2. 인덱싱하는 쿼리와 고르는 쿼리의 대상이 어긋나면 인덱싱한 영상을 못 고르거나, 고를 영상이
+     인덱싱되지 않는다. 둘의 조건은 같다 — 같은 채널 · 이 영상 제외
+     (2026-11-30 까지는 "발행된 것만" 도 있었다. 시청자 화면과 `sources.published` 를 걷어내며 양쪽에서 함께 뺐다)
 
 둘 다 **실패가 아니라 퇴화**다. 예외도 로그도 없어서 화면만 보고는 알 수 없다. 그래서 테스트가
 지킨다. Gemini 는 부르지 않는다(mock) — 여기서 보는 건 임베딩 품질이 아니라 **무엇을 언제
@@ -46,11 +47,11 @@ class RetrievalTestCase(DbTestCase):
         # 2차원이면 코사인을 손으로 계산할 수 있다.
         self.cfg = dataclasses.replace(make_config(Path(self._tmp.name)), embed_dim=2)
 
-    def source(self, title: str, channel: str | None, published: bool, fingerprint: str) -> int:
+    def source(self, title: str, channel: str | None, fingerprint: str) -> int:
         return self.conn.execute(
-            """insert into sources (title, content_type, path, fingerprint, status, channel, published)
-               values (%s, 'LECTURE', 'a.mp4', %s, 'DONE', %s, %s) returning id""",
-            (title, fingerprint, channel, published),
+            """insert into sources (title, content_type, path, fingerprint, status, channel)
+               values (%s, 'LECTURE', 'a.mp4', %s, 'DONE', %s) returning id""",
+            (title, fingerprint, channel),
         ).fetchone()["id"]
 
     def segment(self, source_id: int, description: str) -> int:
@@ -86,29 +87,19 @@ class RetrievalTestCase(DbTestCase):
 
 
 class SiblingIndexingTest(RetrievalTestCase):
-    def test_a_published_sibling_on_the_same_channel_gets_indexed(self):
+    def test_a_sibling_on_the_same_channel_gets_indexed(self):
         # 🔴 이게 없으면 안내가 조용히 일반 문구로 떨어진다.
-        mine = self.source("이번 편", "쏘카", True, "sha256:a")
-        other = self.source("지난 편", "쏘카", True, "sha256:b")
+        mine = self.source("이번 편", "쏘카", "sha256:a")
+        other = self.source("지난 편", "쏘카", "sha256:b")
         self.segment(other, "다른 편의 구간")
         with mock.patch.object(gemini, "embed_texts", side_effect=fake_embeddings({"다른 편의 구간": [1.0, 0.0]})):
             done = retrieval.ensure_siblings_indexed(self.conn, self.cfg, mine)
         self.assertEqual(done, [other])
         self.assertEqual(self.indexed_sources(), {other})
 
-    def test_an_unpublished_sibling_is_left_alone(self):
-        # 시청자에게 가리킬 수 없는 영상이다 — 임베딩 값을 쓸 이유가 없다.
-        mine = self.source("이번 편", "쏘카", True, "sha256:a")
-        other = self.source("미발행", "쏘카", False, "sha256:b")
-        self.segment(other, "미발행 구간")
-        with mock.patch.object(gemini, "embed_texts", autospec=True) as embed:
-            done = retrieval.ensure_siblings_indexed(self.conn, self.cfg, mine)
-        self.assertEqual(done, [])
-        embed.assert_not_called()
-
     def test_another_channel_is_left_alone(self):
-        mine = self.source("이번 편", "쏘카", True, "sha256:a")
-        other = self.source("남의 채널", "다른회사", True, "sha256:b")
+        mine = self.source("이번 편", "쏘카", "sha256:a")
+        other = self.source("남의 채널", "다른회사", "sha256:b")
         self.segment(other, "남의 구간")
         with mock.patch.object(gemini, "embed_texts", autospec=True) as embed:
             self.assertEqual(retrieval.ensure_siblings_indexed(self.conn, self.cfg, mine), [])
@@ -116,8 +107,8 @@ class SiblingIndexingTest(RetrievalTestCase):
 
     def test_a_source_with_no_channel_has_no_siblings(self):
         # 채널을 모르면 "같은 채널" 이 성립하지 않는다. 채널 없는 영상끼리 묶으면 남의 영상을 가리킨다.
-        mine = self.source("채널 없음", None, True, "sha256:a")
-        other = self.source("지난 편", "쏘카", True, "sha256:b")
+        mine = self.source("채널 없음", None, "sha256:a")
+        other = self.source("지난 편", "쏘카", "sha256:b")
         self.segment(other, "다른 편의 구간")
         with mock.patch.object(gemini, "embed_texts", autospec=True) as embed:
             self.assertEqual(retrieval.ensure_siblings_indexed(self.conn, self.cfg, mine), [])
@@ -125,8 +116,8 @@ class SiblingIndexingTest(RetrievalTestCase):
 
     def test_an_already_indexed_sibling_is_not_embedded_twice(self):
         # 임베딩은 캐시된다 — 영상당 한 번이라는 게 비용 논거의 근거다.
-        mine = self.source("이번 편", "쏘카", True, "sha256:a")
-        other = self.source("지난 편", "쏘카", True, "sha256:b")
+        mine = self.source("이번 편", "쏘카", "sha256:a")
+        other = self.source("지난 편", "쏘카", "sha256:b")
         self.segment(other, "다른 편의 구간")
         fake = fake_embeddings({"다른 편의 구간": [1.0, 0.0]})
         with mock.patch.object(gemini, "embed_texts", side_effect=fake):
@@ -137,8 +128,8 @@ class SiblingIndexingTest(RetrievalTestCase):
 
     def test_an_embedding_failure_does_not_kill_the_answer_path(self):
         """🔴 안내는 부수 작업이다. 할당량이 떨어졌다고 답할 수 있는 질문을 못 답하면 더 나쁘다."""
-        mine = self.source("이번 편", "쏘카", True, "sha256:a")
-        other = self.source("지난 편", "쏘카", True, "sha256:b")
+        mine = self.source("이번 편", "쏘카", "sha256:a")
+        other = self.source("지난 편", "쏘카", "sha256:b")
         self.segment(other, "다른 편의 구간")
         with mock.patch.object(gemini, "embed_texts", side_effect=gemini.GeminiError("할당량 소진")):
             done = retrieval.ensure_siblings_indexed(self.conn, self.cfg, mine)
@@ -159,20 +150,9 @@ class BestElsewhereTest(RetrievalTestCase):
         segment_id = self.segment(source_id, description)
         embeddings.store(self.conn, self.cfg, "segment", [segment_id], [vector], embeddings.DOCUMENT)
 
-    def test_an_unpublished_video_is_never_suggested(self):
-        mine = self.source("이번 편", "쏘카", True, "sha256:a")
-        hidden = self.source("미발행", "쏘카", False, "sha256:b")
-        # 질문과 완전히 같은 방향이라 발행 여부만 아니면 반드시 뽑힌다.
-        self.index(hidden, "미발행 구간", [1.0, 0.0])
-        found, score = retrieval._best_elsewhere(
-            self.conn, self.cfg, self.cluster(mine), _query(self.cfg)
-        )
-        self.assertIsNone(found)
-        self.assertEqual(score, 0.0)
-
-    def test_a_published_video_on_the_same_channel_is_suggested(self):
-        mine = self.source("이번 편", "쏘카", True, "sha256:a")
-        other = self.source("지난 편", "쏘카", True, "sha256:b")
+    def test_a_video_on_the_same_channel_is_suggested(self):
+        mine = self.source("이번 편", "쏘카", "sha256:a")
+        other = self.source("지난 편", "쏘카", "sha256:b")
         self.index(other, "지난 편 구간", [1.0, 0.0])
         found, score = retrieval._best_elsewhere(
             self.conn, self.cfg, self.cluster(mine), _query(self.cfg)
@@ -180,10 +160,10 @@ class BestElsewhereTest(RetrievalTestCase):
         self.assertEqual(found, other)
         self.assertGreater(score, 0.9)
 
-    def test_the_closest_of_two_published_videos_wins(self):
-        mine = self.source("이번 편", "쏘카", True, "sha256:a")
-        near = self.source("가까운 편", "쏘카", True, "sha256:b")
-        far = self.source("먼 편", "쏘카", True, "sha256:c")
+    def test_the_closest_of_two_videos_wins(self):
+        mine = self.source("이번 편", "쏘카", "sha256:a")
+        near = self.source("가까운 편", "쏘카", "sha256:b")
+        far = self.source("먼 편", "쏘카", "sha256:c")
         self.index(near, "가까운 구간", [1.0, 0.0])
         self.index(far, "먼 구간", [0.0, 1.0])
         found, _ = retrieval._best_elsewhere(

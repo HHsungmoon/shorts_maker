@@ -62,7 +62,7 @@ def ensure_indexed(
 def ensure_siblings_indexed(
     conn: psycopg.Connection, cfg: config.Config, source_id: int
 ) -> list[int]:
-    """같은 채널의 **발행된 다른 영상**들의 구간을 검색 대상으로 만든다. 인덱싱한 영상 id 목록.
+    """같은 채널의 **다른 영상**들의 구간을 검색 대상으로 만든다. 인덱싱한 영상 id 목록.
 
     🔴 **없으면 채널 교차 안내가 조용히 퇴화한다.** `_best_elsewhere` 는 이미 임베딩된 것만 보는데,
     자동 인덱싱은 지금까지 "답하는 그 영상" 에만 걸렸다. 그래서 다른 편을 손으로
@@ -70,9 +70,13 @@ def ensure_siblings_indexed(
     실패가 아니라 **조용한 퇴화**여서 화면만 보고는 알 수 없었다 — 데모에서 가장 똑똑해 보이는
     장면이 이것이다(tease §3-4).
 
-    비용을 걱정하지 않는 이유: 대상은 **발행됐고 구간 분할까지 끝난** 영상뿐이다. 그 상태가 되려면
+    비용을 걱정하지 않는 이유: 대상은 **구간 분할까지 끝난** 영상뿐이다. 그 상태가 되려면
     편당 전사 수 분이 들기 때문에 뒤에 쌓여 있을 수가 없다. 게다가 임베딩은 캐시되므로 영상당 한 번이고,
     generate_content 와 달리 값이 거의 안 나간다.
+
+    2026-11-30 까지는 **발행된**(`sources.published`) 영상만 대상이었다. 안내가 시청자 화면에 뜨던 때의
+    조건이다 — 그 화면과 컬럼을 걷어냈고(마이그레이션 025) 안내는 스튜디오 안에서만 보이므로, 같은 채널의
+    구간 준비된 영상 전부가 대상이다.
 
     🔴 실패해도 답하기를 죽이지 않는다. 이건 **안내**를 위한 부수 작업이다 — 할당량이 떨어졌다고
     답을 만들 수 있는 질문에 답하지 못하게 되면 그게 더 나쁘다.
@@ -84,7 +88,6 @@ def ensure_siblings_indexed(
            join sources other on other.id = ch.source_id
            join sources mine on mine.id = %s
            where ch.source_id <> %s
-             and other.published
              and mine.channel is not null and other.channel = mine.channel
              and sg.description is not null and length(trim(sg.description)) > 0
              -- 아직 이 모델·차원·용도로 임베딩되지 않은 구간이 하나라도 있는 영상만.
@@ -214,14 +217,11 @@ def suggest_elsewhere(
 def _best_elsewhere(
     conn: psycopg.Connection, cfg: config.Config, cluster: dict, query: np.ndarray
 ) -> tuple[int | None, float]:
-    """같은 채널의 **발행된 다른** 영상에서 가장 가까운 구간의 영상 id. 안내용이다.
+    """같은 채널의 **다른** 영상에서 가장 가까운 구간의 영상 id. 안내용이다.
 
-    🔴 **발행된 것만 고른다.** 시청자 화면은 발행된 영상만 가리키므로(`http/watch.py` 의
-    `and s.published`), 미발행 영상을 골라 저장하면 안내가 화면에서 조용히 사라진다 —
-    "ep.N 에서 다룹니다" 대신 일반 문구가 뜨고, DB 에는 추천이 들어 있어서 왜 안 보이는지
-    알 수 없다.
-
-    이미 임베딩된 것만 본다. 인덱싱은 `ensure_siblings_indexed` 가 이 함수 직전에 한다.
+    이미 임베딩된 것만 본다. 인덱싱은 `ensure_siblings_indexed` 가 이 함수 직전에 한다 — 🔴 두 쿼리의
+    대상 조건(같은 채널 · 이 영상 제외)은 같아야 한다. 어긋나면 인덱싱한 영상을 못 고르거나, 고를 영상이
+    인덱싱되지 않는다. "발행된 것만" 조건은 2026-11-30 에 양쪽에서 함께 뺐다(그 함수 주석).
     """
     rows = conn.execute(
         """select e.ref_id, e.vector, ch.source_id
@@ -232,7 +232,6 @@ def _best_elsewhere(
            join sources mine on mine.id = %s
            where e.kind = 'segment' and e.model = %s and e.dim = %s and e.task_type = %s
              and ch.source_id <> %s
-             and other.published
              and mine.channel is not null and other.channel = mine.channel""",
         (cluster["source_id"], cfg.embed_model, cfg.embed_dim, embeddings.DOCUMENT, cluster["source_id"]),
     ).fetchall()

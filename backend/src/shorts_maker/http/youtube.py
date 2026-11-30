@@ -218,7 +218,7 @@ def reply_post(question_id: int, body: ReplyIn) -> dict:
 def youtube_stats_view(source_id: int) -> dict:
     """[유튜브 성과] 탭 — 마지막으로 가져온 수치. 🔴 DB 만 읽는다(유튜브를 부르지 않는다) — 보기 전용도 연다.
 
-    🔴 우리 시청자 퍼널(`/insights`)과 다른 엔드포인트다. 섞지 않는다(시청자 페이지는 없어질 수 있다).
+    성과 엔드포인트는 이것 하나다 — 우리 시청자 퍼널(`/insights`)은 2026-11-30 에 걷어냈다.
     """
     with connect() as conn:
         if conn.execute("select 1 from sources where id = %s", (source_id,)).fetchone() is None:

@@ -78,6 +78,27 @@ def current_role(request: Request) -> str:
     return getattr(request.state, "role", auth.ADMIN)
 
 
+def client_ip(request: Request) -> str:
+    """방문자 IP. 로그인 실패 잠금이 이 값으로 센다(`server.login`).
+
+    🔴 앞단이 **덮어쓰는** 헤더 하나만 믿는다(`SHORTS_CLIENT_IP_HEADER`).
+    nginx 뒤면 `X-Real-IP`(`proxy_set_header X-Real-IP $remote_addr`), Cloudflare Tunnel 뒤면
+    `CF-Connecting-IP`(2026-11-15, 집 서버). 다른 쪽 헤더는 앞단이 손대지 않고 넘겨서 방문자가 적은
+    값이 그대로 온다 — 그래서 둘을 함께 보지 않는다(config.DEFAULTS 주석).
+
+    `X-Forwarded-For` 는 쓰지 않는다 — 앞단이 클라이언트가 보낸 값 뒤에 덧붙이는 형태라 첫 항목을
+    아무나 위조해 IP 한도를 피해 갈 수 있다. 프록시 없이 직접 띄운 경우(로컬)는 소켓 주소로 떨어진다.
+
+    2026-11-30 까지는 `answers/viewers.py` 에 있었다(시청자 레이트리밋과 같이 썼다). 시청자 쪽을 걷어내며
+    여기로 옮겼다 — 요청을 읽는 일이라 http 층의 것이고, 그쪽에 있을 때는 answers 가 http 를 거꾸로
+    import 했다. `cfg` 는 호출 시점에 읽는다(모듈 docstring).
+    """
+    real = request.headers.get(cfg.client_ip_header)
+    if real:
+        return real.strip()
+    return request.client.host if request.client else "unknown"
+
+
 def connect() -> AbstractContextManager[psycopg.Connection]:
     """`with connect() as conn:` — 풀에서 연결을 빌려 정상 종료면 commit, 예외면 rollback.
 

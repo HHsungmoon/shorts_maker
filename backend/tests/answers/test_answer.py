@@ -48,8 +48,8 @@ class AnswerTestCase(DbTestCase):
         )
 
         self.source_id = self.conn.execute(
-            "insert into sources (title, content_type, path, fingerprint, status, published, context)"
-            " values ('채용설명회', 'LECTURE', 'a.mp4', 'sha256:a', 'DONE', true, '개요') returning id"
+            "insert into sources (title, content_type, path, fingerprint, status, context)"
+            " values ('채용설명회', 'LECTURE', 'a.mp4', 'sha256:a', 'DONE', '개요') returning id"
         ).fetchone()["id"]
         chunk_id = self.conn.execute(
             "insert into chunks (source_id, idx, start_sec, end_sec, path)"

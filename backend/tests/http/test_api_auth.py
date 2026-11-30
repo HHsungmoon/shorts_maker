@@ -4,10 +4,10 @@
 있는가.** 예전에는 도커 네트워크가 울타리였고 코드는 열려 있어도 괜찮았다. 지금은
 코드가 유일한 울타리다.
 
-라우터가 둘이 되면서(2026-09-06) 규칙이 하나 늘었다 — 앱의 모든 `/api/**` 는 스튜디오
-라우터(인증 있음) **또는** 시청자 라우터(인증 없음) 소속이어야 하고, 시청자 라우터의 경로는
-전부 `/api/watch/` 로 시작해야 한다. 스튜디오 엔드포인트를 실수로 시청자 라우터에 넣으면
-무인증으로 새는데, 경로 접두사 검사가 그걸 잡는다.
+🔴 앱의 모든 `/api/**` 는 스튜디오 라우터(인증 있음) 소속이다. 예외가 없다.
+2026-09-06 부터 2026-11-30 까지는 인증 없는 시청자 라우터(`/api/watch/**`)가 하나 더 있었고, 그때는
+"둘 중 하나 소속 · 시청자 라우터는 `/api/watch/` 접두사만" 이 규칙이었다. 시청자 쪽을 걷어내면서
+(update_plan D17) 규칙이 다시 하나가 됐다 — **인증 없는 데이터 경로는 0개**(불변식 I13).
 """
 
 import dataclasses
@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 from fastapi.routing import APIRoute, iter_route_contexts
 
 from shorts_maker.db import store
-from shorts_maker.http import server, auth, deps, studio, watch
+from shorts_maker.http import server, auth, deps, studio
 
 from ..support import make_config, reset_db
 
@@ -151,11 +151,11 @@ class EveryStudioRouteIsClosedTest(ApiAuthTestCase):
                     response = self.client.request(method, _fill(route.path), json={})
                     self.assertEqual(response.status_code, 401, response.text)
 
-    def test_every_api_route_of_the_app_belongs_to_one_of_the_two_routers(self):
+    def test_every_api_route_of_the_app_belongs_to_the_studio_router(self):
         # server.py 에 `/api/...` 를 직접 등록하면 라우터 레벨 인증이 안 걸린다. 그 실수를 잡는다.
-        known = {
-            (r.path, m) for router in (studio.router, watch.router) for r in _routes(router.routes) for m in r.methods
-        }
+        # 🔴 2026-11-30 까지는 인증 없는 시청자 라우터가 둘째 주인이었다. 지금은 주인이 하나다 — 공개 라우터를
+        # 다시 만들어 앱에 붙이면 그 라우트가 여기서 걸린다.
+        known = {(r.path, m) for r in _routes(studio.router.routes) for m in r.methods}
         for route in _routes(server.app.routes):
             if not route.path.startswith("/api/"):
                 continue
@@ -163,26 +163,31 @@ class EveryStudioRouteIsClosedTest(ApiAuthTestCase):
                 with self.subTest(method=method, path=route.path):
                     self.assertIn((route.path, method), known)
 
-    def test_the_public_router_only_owns_the_watch_prefix(self):
-        # 🔴 스튜디오 엔드포인트를 시청자 라우터에 잘못 넣으면 무인증으로 샌다. 경로가 그 실수를 막는다 —
-        # `/api/watch/` 밖의 경로가 저기 있으면 여기서 걸린다.
-        for route in _routes(watch.router.routes):
-            with self.subTest(path=route.path):
-                self.assertTrue(route.path.startswith("/api/watch/"), route.path)
-
-    def test_the_two_routers_do_not_overlap(self):
-        studio_paths = {r.path for r in _routes(studio.router.routes)}
-        watch_paths = {r.path for r in _routes(watch.router.routes)}
-        self.assertEqual(studio_paths & watch_paths, set())
-
-    def test_the_public_router_is_reachable_without_credentials(self):
-        # 반대 방향의 실수: 시청자 엔드포인트를 스튜디오 라우터에 넣으면 인증이 걸려 시청자가 못 쓴다.
-        # 401 만 아니면 된다 — 404(없는 id)나 422(본문 없음)는 정상이다.
-        for route in _routes(watch.router.routes):
+    def test_no_api_route_answers_without_credentials(self):
+        # 위 테스트의 다른 쪽 — 소속이 아니라 **실제 응답**으로 본다. 스튜디오 라우터를 순회하는 401 검사는
+        # 그 라우터에 없는 것을 볼 수 없다. 여기는 **앱**의 라우트 테이블을 돈다.
+        checked = 0
+        for route in _routes(server.app.routes):
+            if not route.path.startswith("/api/"):
+                continue
             for method in route.methods:
+                checked += 1
                 with self.subTest(method=method, path=route.path):
                     response = self.client.request(method, _fill(route.path), json={})
-                    self.assertNotEqual(response.status_code, 401, response.text)
+                    self.assertEqual(response.status_code, 401, response.text)
+        self.assertGreaterEqual(checked, 20, "앱에서 /api 라우트를 못 찾았다 — 순회가 헛돌았다")
+
+    def test_the_viewer_api_is_gone(self):
+        # 걷어낸 경로가 무엇으로 답하는가. 🔴 200 이면 공개 라우터가 되살아난 것이고, HTML 이 오면 catch-all 이
+        # `/api/**` 를 삼킨 것이다(라우트 등록 순서 — CLAUDE.md "인증 경계").
+        for path in ("/api/watch/sources", "/api/watch/sources/1", "/api/watch/me"):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 404, response.text)
+                self.assertNotIn("text/html", response.headers.get("content-type", ""))
+        # 쓰기는 405 다 — 그 경로에 닿는 것이 GET 전용 catch-all 뿐이라서다. 404 든 405 든 받아 주지 않는다는 뜻은 같다.
+        asked = self.client.post("/api/watch/sources/1/questions", json={"text": "질문"})
+        self.assertIn(asked.status_code, (404, 405), asked.text)
 
     def test_the_only_routes_outside_api_are_health_auth_and_the_frontend(self):
         # 🔴 펼쳐서 본다. 라우터를 앱에 **직접** 붙이면(`app.include_router(youtube.router)`) 그 라우트는
@@ -227,8 +232,10 @@ class ReadOnlyRoleTest(ApiAuthTestCase):
 
     def test_the_admin_password_still_acts(self):
         self.login()
-        # 없는 클립이라 404 지만, 중요한 건 403 이 아니라는 것이다.
-        self.assertNotEqual(self.client.post("/api/clips/1/publish").status_code, 403)
+        # 없는 묶음이라 400 이지만, 중요한 건 403 이 아니라는 것이다.
+        # (2026-11-30 까지는 `/api/clips/1/publish` 였다 — 없는 경로는 누구에게나 404 라 이 검사가 헛돈다.)
+        response = self.client.patch("/api/clusters/1", json={"status": "DECLINED"})
+        self.assertEqual(response.status_code, 400, response.text)
 
     def test_a_readonly_cookie_cannot_be_promoted_by_editing_it(self):
         """🔴 역할이 서명 안에 있다. 쿠키의 readonly 를 admin 으로 바꿔도 서명이 깨진다."""
@@ -290,7 +297,9 @@ class ReadOnlyWithoutAdminPasswordTest(ApiAuthTestCase):
         self.assertEqual(self.client.get("/api/sources").status_code, 200)
 
     def test_actions_are_not_blocked_either(self):
-        self.assertNotEqual(self.client.post("/api/clips/1/publish").status_code, 403)
+        # 없는 묶음이라 400 이다. 401 · 403 이 아니면 행동이 열려 있는 것이다.
+        response = self.client.patch("/api/clusters/1", json={"status": "DECLINED"})
+        self.assertEqual(response.status_code, 400, response.text)
 
 
 class LoginTest(ApiAuthTestCase):
@@ -407,7 +416,7 @@ class SpaRoutingTest(ApiAuthTestCase):
             deps.cfg = dataclasses.replace(deps.cfg, web_dir=web)
             self.assertEqual(self.client.get("/assets/app-new.js").status_code, 200)
             self.assertEqual(self.client.get("/assets/app-old.js").status_code, 404)
-            page = self.client.get("/watch/6")
+            page = self.client.get("/studio/sources/6")
             self.assertEqual(page.status_code, 200)
             self.assertEqual(page.headers["cache-control"], "no-cache")
 
@@ -537,8 +546,8 @@ class SourceListingTest(ApiAuthTestCase):
     def seed(self) -> int:
         with store.connect(deps.cfg.database_url) as conn:
             source_id = conn.execute(
-                "insert into sources (title, content_type, path, fingerprint, status, published)"
-                " values ('강연', 'LECTURE', 'a.mp4', 'sha256:L', 'DONE', true) returning id"
+                "insert into sources (title, content_type, path, fingerprint, status)"
+                " values ('강연', 'LECTURE', 'a.mp4', 'sha256:L', 'DONE') returning id"
             ).fetchone()["id"]
             chunk_id = conn.execute(
                 "insert into chunks (source_id, idx, start_sec, end_sec, path)"
@@ -565,9 +574,20 @@ class SourceListingTest(ApiAuthTestCase):
             run_id = conn.execute(
                 "insert into runs (source_id) values (%s) returning id", (source_id,)
             ).fetchone()["id"]
+            clip_id = conn.execute(
+                "insert into clips (run_id, segment_id, start_sec, end_sec)"
+                " values (%s, %s, 0, 30) returning id", (run_id, segment_id)
+            ).fetchone()["id"]
+            # 유튜브에 올린 기록. 같은 클립을 두 번 올려도(다시 올리기) 클립은 하나로 센다 —
+            # 실패한 업로드와 클립이 지워진 업로드(clip_id null)는 세지 않는다.
+            for status, video in (("DONE", "vid1"), ("DONE", "vid2"), ("FAILED", None)):
+                conn.execute(
+                    "insert into clip_uploads (clip_id, source_id, title, privacy, status, youtube_video_id)"
+                    " values (%s, %s, '제목', 'private', %s, %s)", (clip_id, source_id, status, video)
+                )
             conn.execute(
-                "insert into clips (run_id, segment_id, start_sec, end_sec, published_at)"
-                " values (%s, %s, 0, 30, now())", (run_id, segment_id)
+                "insert into clip_uploads (clip_id, source_id, title, privacy, status, youtube_video_id)"
+                " values (null, %s, '지워진 클립', 'private', 'DONE', 'vid3')", (source_id,)
             )
             conn.commit()
         return source_id
@@ -582,7 +602,10 @@ class SourceListingTest(ApiAuthTestCase):
         self.assertEqual(found["question_count"], 2)
         self.assertEqual(found["open_cluster_count"], 1)
         self.assertEqual(found["clip_count"], 1)
-        self.assertEqual(found["published_clip_count"], 1)
+        # 홈 카드의 "올림 N". 2026-11-30 까지 이 자리는 우리 페이지 발행 수(`published_clip_count`)였다.
+        self.assertEqual(found["uploaded_clip_count"], 1)
+        self.assertNotIn("published_clip_count", found)
+        self.assertNotIn("published", found)
 
     def test_a_video_with_nothing_done_reports_zeros(self):
         with store.connect(deps.cfg.database_url) as conn:
@@ -594,7 +617,7 @@ class SourceListingTest(ApiAuthTestCase):
         self.login()
         found = self.client.get("/api/sources").json()[0]
         for key in ("chunk_count", "utterance_count", "segment_count", "question_count",
-                    "open_cluster_count", "clip_count", "published_clip_count"):
+                    "open_cluster_count", "clip_count", "uploaded_clip_count"):
             with self.subTest(key=key):
                 self.assertEqual(found[key], 0)
 

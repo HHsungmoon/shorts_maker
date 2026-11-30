@@ -50,7 +50,7 @@ class ReplyTestCase(DbTestCase):
             (chunk_id,),
         ).fetchone()["id"]
         self.cluster_id = execute(
-            "insert into question_clusters (source_id, canonical_text, status) values (%s, '면접은 몇 번?', 'PUBLISHED')"
+            "insert into question_clusters (source_id, canonical_text, status) values (%s, '면접은 몇 번?', 'REVIEW')"
             " returning id",
             (self.source_id,),
         ).fetchone()["id"]
