@@ -3,8 +3,8 @@
  * 틀(상단바 · 본문 여백)은 영상 화면과 같은 shell.css 다(2026-11-15). 여기는 카드와 빈 화면만 있다.
  * 카드는 리포트 탭의 숫자 칸(.sm-kpi)과 같은 말투다 — 12px 모서리 · 흰 면 · 이름표 위 숫자 아래.
  *
- * 시청자 목록(watch.css 의 .watch-card)과 클래스를 공유하지 않는다. 두 트리는 lazy 로 갈라져 있어서
- * (App.tsx) watch.css 를 여기서 import 하면 시청자 스타일이 스튜디오 청크에 통째로 딸려 들어온다.
+ * (2026-11-30 에 걷어낸 시청자 목록의 `.watch-card` 와 클래스를 공유하지 않으려고 이름을 따로 지었다 —
+ * 두 트리가 lazy 로 갈라져 있어 한쪽 CSS 를 import 하면 그 스타일이 통째로 딸려 왔다.)
  */
 
 .sm-home-grid {
@@ -64,11 +64,11 @@
 	color: var(--text-muted);
 }
 
-/* 썸네일 위 글자 둘(길이 · 비공개). 썸네일 색이 제각각이라 어두운 바탕을 깐다. */
-.sm-home-card__duration,
-.sm-home-card__flag {
+/* 썸네일 위 글자(길이). 썸네일 색이 제각각이라 어두운 바탕을 깐다. */
+.sm-home-card__duration {
 	position: absolute;
 	bottom: 8px;
+	right: 8px;
 	padding: 1px 7px;
 	border-radius: 4px;
 	background: rgb(0 0 0 / 72%);
@@ -76,14 +76,6 @@
 	font-size: 13px;
 	font-weight: 600;
 	font-variant-numeric: tabular-nums;
-}
-
-.sm-home-card__duration {
-	right: 8px;
-}
-
-.sm-home-card__flag {
-	left: 8px;
 }
 
 .sm-home-card__body {

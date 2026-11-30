@@ -15,8 +15,8 @@ interface ModalProps {
 /**
  * 네이티브 <dialog> 를 쓴다 — ESC 닫기, 포커스 트랩, 배경 비활성화가 기본으로 따라온다.
  *
- * 🔴 `shared/` 에 둔다. 시청자 트리와 스튜디오 트리가 **둘 다** 쓰는데, 스튜디오 쪽에 두고
- * 시청자가 가져다 쓰면 lazy 로 갈라놓은 스튜디오 코드가 시청자 번들로 딸려 온다.
+ * `shared/` 에 있는 이유: 시청자 트리와 스튜디오 트리가 둘 다 썼다(시청자 트리는 2026-11-30 에 걷어냈다).
+ * 지금 쓰는 곳은 스튜디오뿐이지만 옮기지 않는다 — 옮길 이유가 생기지 않았다.
  */
 export function Modal({ open, title, onClose, children, variant, subhead }: ModalProps) {
 	const ref = useRef<HTMLDialogElement>(null);

@@ -8,8 +8,8 @@ import { guideAttr } from "../guides/targets";
 /**
  * 유튜브 성과 — 이 영상에서 올린 숏폼이 유튜브에서 어떻게 되고 있나(tease §7-6, 2026-11-01).
  *
- * 🔴 **우리 시청자 퍼널(공개 탭의 재생·CTA 숫자)과 섞지 않는다.** 시청자 페이지는 없어질 수 있다 — 그래서 탭도
- * 데이터도 따로다. 두 숫자를 더하거나 한 표에 나란히 두지 않는다.
+ * 성과를 말하는 숫자는 이 탭 하나다. 2026-11-30 까지는 우리 시청자 페이지의 퍼널(공개 탭의 재생·CTA 숫자)이
+ * 따로 있었고 둘을 섞지 않으려고 탭을 갈랐다 — 그 페이지와 퍼널을 걷어내 지금은 유튜브 숫자만 남았다.
  *
  * 두 층이 늦는 정도가 달라 칸을 가른다 — **지금 수치**(바로 반영)와 **분석**(2~3일 늦음). 분석이 비어 있으면 0 이
  * 아니라 "—" 다. 올린 지 이틀이 안 된 숏폼은 그게 정상이다.
@@ -50,7 +50,7 @@ export function YoutubeStatsTab({ view }: { view: SourceView }) {
 			<p className="sm-meta sm-report__hint">
 				{data.fetchedAt ? `마지막으로 가져온 때 ${dateTime(data.fetchedAt)}. ` : "아직 가져오지 않았습니다. "}
 				지금 수치는 바로 반영되고, 분석 수치는 유튜브가 2~3일 뒤에 냅니다
-				{data.through && ` — 지금은 ${data.through}(태평양 시간)까지`}. 이 탭은 우리 시청자 페이지의 숫자와 따로 셉니다.
+				{data.through && ` — 지금은 ${data.through}(태평양 시간)까지`}.
 			</p>
 			{channel.connected && !channel.canAnalytics && (
 				<p className="sm-ytstats__warn">

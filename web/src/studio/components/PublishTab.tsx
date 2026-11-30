@@ -1,10 +1,9 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { clipUrl, fetchInsights, patchClipTitle, publishClip, renderClip, reviewClip, uploadClipToYoutube } from "../api";
+import { clipUrl, patchClipTitle, renderClip, reviewClip, uploadClipToYoutube } from "../api";
 import { Modal } from "../../shared/Modal";
-import { useAsync } from "../../shared/useAsync";
 import { time } from "../../shared/format";
-import type { ShortsClip, ShortsClipUpload, ShortsFunnelRow, ShortsInsights } from "../types";
+import type { ShortsClip, ShortsClipUpload } from "../types";
 import type { SourceView } from "../SourcePage";
 import { YoutubeUploadLine, YoutubeUploadModal } from "./YoutubeUploadModal";
 import { PRIVACY_LABEL } from "../youtubePrivacy";
@@ -18,8 +17,8 @@ function lastUploaded(clip: ShortsClip): ShortsClipUpload | null {
 
 // 거르개. "공개" 탭이지만 안에는 아직 안 내보낸 클립도 있다 — 둘을 한 번에 가를 수 있어야
 // 탭 이름이 거짓말이 되지 않는다.
-// 🔴 기준은 **유튜브 업로드**다(2026-11-16). 예전엔 시청자 페이지 공개(published_at)였는데 /watch 는 걷어낼
-// 예정이고, "비공개" 라는 말이 유튜브 공개 범위와 겹쳐 읽혔다.
+// 🔴 기준은 **유튜브 업로드**다(2026-11-16). 예전엔 시청자 페이지 공개(published_at)였는데 "비공개" 라는 말이
+// 유튜브 공개 범위와 겹쳐 읽혔다. 그 페이지(/watch)와 컬럼은 2026-11-30 에 걷어냈다 — 내보내는 길은 이것 하나다.
 const FILTERS: { key: string; label: string; match: (clip: ShortsClip) => boolean }[] = [
 	{ key: "all", label: "전체", match: () => true },
 	{ key: "uploaded", label: "유튜브에 올림", match: (clip) => lastUploaded(clip) !== null },
@@ -30,7 +29,7 @@ const FILTERS: { key: string; label: string; match: (clip: ShortsClip) => boolea
 const WAITING_SHOWN = 5;
 
 /**
- * 공개 탭 — 만들어진 클립 전부와, 시청자에게 내보내는 자리.
+ * 공개 탭 — 만들어진 클립 전부와, 유튜브에 올리는 자리.
  *
  * 🔴 예전 "클립" 탭은 이 목록과 "직접 골라 만들기"(5~7단계)를 한 화면에 쌓았고, 만들기는 접힌 채
  * 맨 아래에 있었다. 하는 일이 다르다 — 이쪽은 **이미 만든 것을 보고 내보내는** 일이고, 저쪽은
@@ -38,20 +37,11 @@ const WAITING_SHOWN = 5;
  *
  * 세로 숏폼 선반(개선안 E1, 2026-10-24). 숏폼은 9:16 이라 예전의 가로 카드(영상 왼쪽 · 글 오른쪽)는
  * 카드 하나가 폭의 절반을 먹고 영상은 작았다. 영상을 카드 위에 세우고 여러 열로 늘어놓는다 —
- * 시청자가 보는 모양 그대로다. 아직 고르지 않은 답(검토 대기)은 맨 끝 한 칸에 모아 둔다.
+ * 유튜브 Shorts 선반에서 보이는 모양 그대로다. 아직 고르지 않은 답(검토 대기)은 맨 끝 한 칸에 모아 둔다.
  */
 export function PublishTab({ view }: { view: SourceView }) {
 	const [filter, setFilter] = useState("all");
-	const { data, clusters, sourceId } = view;
-	// 클립을 새로 내보내거나 내리면 반응 표도 다시 읽는다. 페이지의 reloadToken 은 탭까지 내려오지 않아서
-	// 클립 목록의 모양(무엇이 공개 중인가)을 열쇠로 쓴다.
-	const reloadKey = (data?.clips ?? []).map((c) => `${c.id}${c.published_at ? "+" : ""}`).join(",");
-	// 시청자 반응(재생·완주·원본 이동). 기록 탭의 표와 같은 값이다 — 내보낸 클립 옆에 붙어 있어야
-	// "무엇을 더 내보낼까" 를 이 자리에서 정할 수 있다.
-	const insights = useAsync<ShortsInsights>(() => fetchInsights(sourceId), [sourceId, reloadKey], {
-		keepPrevious: true,
-		subject: sourceId,
-	});
+	const { data, clusters } = view;
 	if (!data) {
 		return null;
 	}
@@ -61,7 +51,6 @@ export function PublishTab({ view }: { view: SourceView }) {
 	// 순서는 서버가 준 그대로(최신 먼저) — 방금 만든 것이 위에 있어야 한다.
 	const visible = clips.filter(active.match);
 	const uploadedCount = clips.filter((clip) => lastUploaded(clip) !== null).length;
-	const stats = new Map<number, ShortsFunnelRow>((insights.data?.clips ?? []).map((row) => [row.clip_id, row]));
 	// 후보가 나왔는데 아직 하나를 고르지 않은 질문. 안 올린 클립과 같은 "아직 안 나간 것" 이라 전체·안 올림에서 보인다.
 	const waiting =
 		filter === "uploaded" ? [] : (clusters.data?.clusters ?? []).filter((c) => c.status === "REVIEW" && c.clip === null);
@@ -90,11 +79,6 @@ export function PublishTab({ view }: { view: SourceView }) {
 							))}
 						</span>
 					)}
-					{data.source.published && (
-						<a className="button button--small" href={`/watch/${data.source.id}`} target="_blank" rel="noreferrer">
-							시청자 화면 열기 ↗
-						</a>
-					)}
 				</span>
 			</div>
 
@@ -112,7 +96,7 @@ export function PublishTab({ view }: { view: SourceView }) {
 
 			<div className="sm-shorts">
 				{visible.map((clip) => (
-					<ShortCard key={clip.id} clip={clip} view={view} stats={stats.get(clip.id) ?? null} />
+					<ShortCard key={clip.id} clip={clip} view={view} />
 				))}
 				{/* 고를 답은 **한 칸**에 모은다. 질문마다 칸을 하나씩 세웠더니(첫 판) 영상 없는 빈 칸이 클립
 				    사이를 채워 선반이 반쯤 비어 보였다(2026-10-24 사용자 피드백). 다섯 개까지 적고, 하나를
@@ -151,12 +135,14 @@ export function PublishTab({ view }: { view: SourceView }) {
 	);
 }
 
-/** 숏폼 하나 — 위에 9:16 영상, 아래에 무엇의 답인지 · 제목 · 반응 · 공개. */
-function ShortCard({ clip, view, stats }: { clip: ShortsClip; view: SourceView; stats: ShortsFunnelRow | null }) {
+/**
+ * 숏폼 하나 — 위에 9:16 영상, 아래에 무엇의 답인지 · 제목 · 올리기.
+ * 올린 뒤의 반응(조회 · 시청 시간)은 이 카드가 아니라 [유튜브 성과] 탭이 말한다(tease §7-6).
+ */
+function ShortCard({ clip, view }: { clip: ShortsClip; view: SourceView }) {
 	const { jobBusy, submit, act, reload } = view;
 	const [editing, setEditing] = useState(false);
 	const [uploading, setUploading] = useState(false);
-	const live = clip.published_at !== null;
 	const uploaded = lastUploaded(clip);
 	const envelope = clip.end_sec - clip.start_sec;
 	// 🔴 길이는 total_sec 이 먼저다. 조합 클립의 start~end 는 조각들을 감싼 봉투라서, 그걸 빼면
@@ -229,53 +215,20 @@ function ShortCard({ clip, view, stats }: { clip: ShortsClip; view: SourceView; 
 					{stitched ? " 외 이어붙임" : `–${time(clip.end_sec)}`}
 				</span>
 
-				{/* 내보낸 클립만 반응이 있다. 0 도 그대로 적는다 — 비어 있으면 "아직 안 셌나" 로 읽힌다. */}
-				{live && (
-					<dl className="sm-short__stats">
-						<div>
-							<dt>재생</dt>
-							<dd>{stats?.short_play ?? 0}</dd>
-						</div>
-						<div>
-							<dt>완주</dt>
-							<dd>{stats?.short_complete ?? 0}</dd>
-						</div>
-						<div>
-							<dt>원본으로</dt>
-							<dd>{stats?.origin_play ?? 0}</dd>
-						</div>
-					</dl>
-				)}
-
 				<div className="sm-short__foot">
-					{/* 🔴 질문에 답한 클립은 질문 패널에서 발행하는 게 주된 길이다(클러스터 상태가 함께
-					    움직여야 하므로). 여기 있는 건 크리에이터가 자기 기준으로 뽑은 클립에도 시청자에게
-					    보여줄 길이 있어야 해서 둔 것이다. */}
+					{/* 🔴 내보내는 길은 유튜브 업로드 하나다(2026-11-30 — [시청자에게 공개] 는 우리 시청자 페이지와 함께
+					    없어졌다). 여는 것까지는 보기 전용도 된다. 막는 건 대화상자 안의 [올리기] 다.
+					    이미 올린 클립은 강조하지 않는다 — 다시 올릴 수는 있지만 다음 할 일은 아니다. */}
 					{clip.rendered && (
 						<div className="sm-short__sends">
 							<button
 								type="button"
-								className={`button button--small sm-short__publish${live ? "" : " sm-go"}`}
-								disabled={jobBusy}
-								onClick={() =>
-									act(async () => {
-										await publishClip(clip.id, !clip.published_at);
-										reload();
-									})
-								}
-							>
-								{live ? "내리기" : "시청자에게 공개"}
-							</button>
-							{/* 🔴 시청자 공개(우리 페이지)와 유튜브 업로드(남의 채널)는 다른 일이다 — 한 버튼에 묶지
-							    않는다. 여는 것까지는 보기 전용도 된다. 막는 건 대화상자 안의 [올리기] 다. */}
-							<button
-								type="button"
-								className="button button--small"
+								className={`button button--small sm-short__publish${uploaded ? "" : " sm-go"}`}
 								disabled={jobBusy}
 								onClick={() => setUploading(true)}
 								{...guideAttr("pub-upload")}
 							>
-								유튜브에 올리기
+								{uploaded ? "다시 올리기" : "유튜브에 올리기"}
 							</button>
 						</div>
 					)}
@@ -339,7 +292,7 @@ function ShortCard({ clip, view, stats }: { clip: ShortsClip; view: SourceView; 
 }
 
 /**
- * 제목 고치기. 🔴 시청자 목록에 그대로 보이는 문장이다. 기본값은 질문이나 구간 설명이라 제목으로 쓰라고
+ * 제목 고치기. 🔴 이 카드에 보이고 유튜브에 올릴 때 제목 칸에 먼저 들어가는 문장이다. 기본값은 질문이나 구간 설명이라 제목으로 쓰라고
  * 쓴 문장이 아니다 — 여기서 다듬는다. 좁은 카드 안에서 고치면 입력칸이 두세 줄로 접혀 읽히지 않아 모달로 띄운다.
  */
 function TitleModal({
@@ -355,7 +308,7 @@ function TitleModal({
 }) {
 	const [draft, setDraft] = useState(clip.title ?? "");
 	return (
-		<Modal open title="제목 고치기" onClose={onClose} subhead="시청자 목록에 이 문장이 그대로 보입니다.">
+		<Modal open title="제목 고치기" onClose={onClose} subhead="유튜브에 올릴 때 제목 칸에 이 문장이 먼저 들어갑니다.">
 			<form
 				className="sm-shorts__titleform"
 				onSubmit={(event) => {

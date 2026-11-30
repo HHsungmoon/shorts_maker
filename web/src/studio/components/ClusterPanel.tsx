@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
 	aggregateQuestions,
 	answerCluster,
@@ -8,7 +8,6 @@ import {
 	importComments,
 	importLiveChat,
 	patchCluster,
-	publishClip,
 } from "../api";
 import { useAuth } from "../AuthContext";
 import { ClipVideo } from "./ClipVideo";
@@ -27,7 +26,7 @@ import { guideAttr } from "../guides/targets";
 
 /**
  * 질문 한 줄 — 채팅에서 가져온 것은 언제 물었는지를, 댓글에서 가져온 것은 답글을 달았는지를 붙인다.
- * 우리 페이지 질문과 섞여 보이므로 출처가 보여야 한다.
+ * 두 출처가 섞여 보이므로 어디서 왔는지가 보여야 한다.
  */
 function QuestionLine({ question }: { question: ShortsClusterQuestion }) {
 	return (
@@ -42,7 +41,7 @@ function QuestionLine({ question }: { question: ShortsClusterQuestion }) {
 					댓글
 				</span>
 			)}
-			{question.text} <span className="sm-meta">· 좋아요 {question.likes}</span>
+			{question.text}
 			{question.reply?.status === "DONE" && question.reply.url && (
 				<>
 					{" "}
@@ -60,26 +59,44 @@ const STATUS_LABEL: Record<ShortsCluster["status"], string> = {
 	OPEN: "대기",
 	IN_PROGRESS: "만드는 중",
 	REVIEW: "검토 대기",
-	PUBLISHED: "발행됨",
 	DECLINED: "보류",
 	UNANSWERABLE: "답할 구간 없음",
 };
 
 /**
- * 목록 위 거르개. 상태 여섯 개를 그대로 칩으로 늘어놓으면 고르는 일 자체가 일이 된다 —
- * 크리에이터가 실제로 묻는 건 "지금 내가 손댈 게 뭐냐 / 나간 게 뭐냐 / 접어 둔 게 뭐냐" 셋이다.
+ * 이 묶음의 숏폼이 유튜브에 올라갔나.
+ *
+ * 🔴 상태가 아니라 **올린 기록**에서 읽는다(`clip.uploaded` = clip_uploads 의 DONE). 묶음 상태 `PUBLISHED` 는
+ * 우리 시청자 페이지에 내보냈다는 뜻이었고 2026-11-30 에 그 페이지와 함께 없앴다 — "나갔다" 를 상태로 따로
+ * 적으면 올린 기록과 어긋난다(한 클립을 비공개로 시험한 뒤 다시 올릴 수 있다).
  */
-const FILTERS: { key: string; label: string; statuses: ShortsCluster["status"][] | null }[] = [
-	{ key: "all", label: "전체", statuses: null },
-	{ key: "todo", label: "할 일", statuses: ["OPEN", "IN_PROGRESS", "REVIEW"] },
-	{ key: "published", label: "발행됨", statuses: ["PUBLISHED"] },
-	{ key: "closed", label: "보류·답 없음", statuses: ["DECLINED", "UNANSWERABLE"] },
+function uploaded(cluster: ShortsCluster): boolean {
+	return cluster.status === "REVIEW" && cluster.clip?.uploaded === true;
+}
+
+/** 배지 문구. 올린 것은 "검토 대기" 로 남겨 두지 않는다 — 할 일이 끝난 줄이 할 일처럼 보인다. */
+function statusLabel(cluster: ShortsCluster): string {
+	return uploaded(cluster) ? "유튜브에 올림" : STATUS_LABEL[cluster.status];
+}
+
+/**
+ * 목록 위 거르개. 상태를 그대로 칩으로 늘어놓으면 고르는 일 자체가 일이 된다 —
+ * 크리에이터가 실제로 묻는 건 "지금 내가 손댈 게 뭐냐 / 나간 게 뭐냐 / 접어 둔 게 뭐냐" 셋이다.
+ * "나간 것" 은 유튜브에 올린 것이다(위 `uploaded`).
+ */
+const FILTERS: { key: string; label: string; match: (cluster: ShortsCluster) => boolean }[] = [
+	{ key: "all", label: "전체", match: () => true },
+	{
+		key: "todo",
+		label: "할 일",
+		match: (c) => c.status === "OPEN" || c.status === "IN_PROGRESS" || (c.status === "REVIEW" && !uploaded(c)),
+	},
+	{ key: "uploaded", label: "올림", match: uploaded },
+	{ key: "closed", label: "보류·답 없음", match: (c) => c.status === "DECLINED" || c.status === "UNANSWERABLE" },
 ];
 
 interface ClusterPanelProps {
 	sourceId: number;
-	/** 비공개면 시청자 화면에 안 보이니 질문이 애초에 들어올 수 없다. 빈 화면의 이유를 이걸로 설명한다. */
-	published: boolean;
 	busy: boolean;
 	/**
 	 * 페이지가 대신 읽어 온 질문 목록. 여기서 직접 읽지 않는 이유는 탭 바가 같은 목록으로
@@ -89,7 +106,7 @@ interface ClusterPanelProps {
 	list: { data: ShortsClusterList | null; error: Error | null };
 	/** 페이지의 submit(). 집계와 [답하기] 둘 다 잡이라 진행 배너와 폴링을 그대로 공유한다. */
 	onJob: (start: () => Promise<ShortsJob>) => void;
-	/** 잡이 아닌 변경(대표 문장·상태·발행) 뒤 목록을 다시 읽게 한다(페이지가 reloadToken 을 올린다). */
+	/** 잡이 아닌 변경(대표 문장·상태) 뒤 목록을 다시 읽게 한다(페이지가 reloadToken 을 올린다). */
 	onChanged: () => void;
 	/** 원본 길이(초). 후보가 원본 어디서 왔는지 그리는 막대의 전체 폭이다. 모르면 0 — 막대를 그리지 않는다. */
 	duration: number;
@@ -108,7 +125,6 @@ interface ClusterPanelProps {
  */
 export function ClusterPanel({
 	sourceId,
-	published,
 	busy,
 	list,
 	onJob,
@@ -119,7 +135,7 @@ export function ClusterPanel({
 	const [editing, setEditing] = useState<number | null>(null);
 	const [draft, setDraft] = useState("");
 	const [saving, setSaving] = useState(false);
-	// 지금 요청이 날아가 있는 클러스터. 발행/보류/다시 열기가 겹쳐 눌리는 걸 막는다.
+	// 지금 요청이 날아가 있는 클러스터. 보류/다시 열기가 겹쳐 눌리는 걸 막는다.
 	const [pending, setPending] = useState<number | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const { canAct, refuse } = useAuth();
@@ -135,15 +151,14 @@ export function ClusterPanel({
 	const total = clusters.reduce((n, c) => n + c.question_count, 0) + unclustered.length;
 
 	const activeFilter = FILTERS.find((f) => f.key === filter) ?? FILTERS[0];
-	const inFilter = (c: ShortsCluster, f = activeFilter) =>
-		f.statuses === null || f.statuses.includes(c.status);
+	const inFilter = (c: ShortsCluster, f = activeFilter) => f.match(c);
 	const visible = clusters.filter((c) => inFilter(c));
 	const wanted = Number(params.get("cluster"));
 	// 고른 게 거르개에 가려지면 보이는 첫 줄로 넘어간다 — 목록에 표시가 없는 질문을 오른쪽에
 	// 띄워 두면 "지금 뭘 보고 있나" 가 목록과 어긋난다.
 	const current = visible.find((c) => c.id === wanted) ?? visible[0] ?? null;
-	// 목록 막대의 100%. 0 이면 막대를 비워 둔다(0 으로 나누지 않는다).
-	const maxLikes = Math.max(0, ...clusters.map((c) => c.like_count));
+	// 목록 막대의 100% — 가장 많이 물은 묶음의 질문 수. 0 이면 막대를 비워 둔다(0 으로 나누지 않는다).
+	const maxAsked = Math.max(0, ...clusters.map((c) => c.question_count));
 
 	function select(clusterId: number) {
 		// 다른 질문으로 옮기면 쓰던 편집과 앞 질문의 오류는 버린다 — 남겨 두면 엉뚱한 질문에 붙어 보인다.
@@ -209,7 +224,7 @@ export function ClusterPanel({
 		}
 	}
 
-	// 상태 전이와 발행은 서버가 허용 표로 막는다(clusters.TRANSITIONS). 화면에서 미리 따지지 않고
+	// 상태 전이는 서버가 허용 표로 막는다(clusters.TRANSITIONS). 화면에서 미리 따지지 않고
 	// 400 의 한국어 메시지를 그대로 여기 띄운다 — 두 곳에 규칙을 적으면 반드시 어긋난다.
 	async function act(clusterId: number, run: () => Promise<unknown>) {
 		// 🔴 이 패널은 자기 실행 함수를 따로 들고 있다(useStudioJob 의 act 가 아니다). 여기도 막는다.
@@ -281,8 +296,8 @@ export function ClusterPanel({
 
 			{list.data && total === 0 && (
 				<p className="sm-qempty">
-					아직 시청자가 남긴 질문이 없습니다.
-					{!published && " 이 영상을 시청자에게 공개해야 질문을 받을 수 있습니다."}
+					아직 가져온 질문이 없습니다. [채팅에서 질문 가져오기] 나 [댓글에서 질문 가져오기] 로 유튜브에서 받아
+					옵니다.
 				</p>
 			)}
 
@@ -325,21 +340,20 @@ export function ClusterPanel({
 										>
 											<span className="sm-qitem__text">{cluster.canonical_text}</span>
 											<span className="sm-qitem__meta">
-												<span className={`sm-status sm-status--${badge(cluster.status)}`}>
-													{STATUS_LABEL[cluster.status]}
+												<span className={`sm-status sm-status--${badge(cluster)}`}>
+													{statusLabel(cluster)}
 												</span>
-												{/* 🔴 좋아요를 막대로. 344 와 23 이 같은 크기의 글자면 무엇부터 할지 눈으로
-												    숫자를 읽어 가며 찾아야 한다. 숫자는 옆에 그대로 둔다 — 막대는 비교용이다. */}
+												{/* 🔴 물은 사람 수를 막대로. 34 와 3 이 같은 크기의 글자면 무엇부터 할지 눈으로
+												    숫자를 읽어 가며 찾아야 한다. 숫자는 옆에 그대로 둔다 — 막대는 비교용이다.
+												    (2026-11-30 까지는 좋아요 수였다. 좋아요는 시청자 페이지와 함께 없어졌다.) */}
 												<span className="sm-qitem__bar" aria-hidden="true">
 													<span
 														style={{
-															width: maxLikes > 0 ? `${(cluster.like_count / maxLikes) * 100}%` : 0,
+															width: maxAsked > 0 ? `${(cluster.question_count / maxAsked) * 100}%` : 0,
 														}}
 													/>
 												</span>
-												<span>
-													좋아요 {cluster.like_count} · {cluster.question_count}명
-												</span>
+												<span>{cluster.question_count}명</span>
 												{cluster.status === "REVIEW" && cluster.candidates.length > 0 && (
 													<span className="sm-qitem__cands">후보 {cluster.candidates.length}</span>
 												)}
@@ -448,8 +462,7 @@ function ClusterDetail({
 	duration,
 	onPlay,
 }: ClusterDetailProps) {
-	const showClip =
-		cluster.clip !== null && (cluster.status === "REVIEW" || cluster.status === "PUBLISHED");
+	const showClip = cluster.clip !== null && cluster.status === "REVIEW";
 	const picking = cluster.status === "REVIEW" && cluster.candidates.length > 0;
 	// 원본 막대가 지금 그리는 후보. 카드에 마우스를 올리거나 포커스를 주면 바뀐다. 처음에는 이미
 	// 고른 것, 없으면 추천, 그것도 없으면 첫 후보 — 사람이 가장 먼저 읽을 카드다.
@@ -463,19 +476,15 @@ function ClusterDetail({
 	const timeline = focused
 		? { parts: focused.parts, label: candidateLabel(focused) }
 		: showClip && cluster.clip
-			? { parts: cluster.clip.parts, label: cluster.status === "PUBLISHED" ? "나간 숏폼" : "만든 숏폼" }
+			? { parts: cluster.clip.parts, label: cluster.clip.uploaded ? "올린 숏폼" : "만든 숏폼" }
 			: null;
 	return (
 		<article className="sm-qd">
 			<div className="sm-qd__info">
 				<header className="sm-qd__head">
 					<div className="sm-qd__top">
-						<span className={`sm-status sm-status--${badge(cluster.status)}`}>
-							{STATUS_LABEL[cluster.status]}
-						</span>
-						<span className="sm-meta">
-							질문 {cluster.question_count} · 좋아요 {cluster.like_count}
-						</span>
+						<span className={`sm-status sm-status--${badge(cluster)}`}>{statusLabel(cluster)}</span>
+						<span className="sm-meta">질문 {cluster.question_count}</span>
 					</div>
 
 					{editing ? (
@@ -574,21 +583,16 @@ function ClusterDetail({
 					<SourceTimeline duration={duration} parts={timeline.parts} label={timeline.label} onPlay={onPlay} />
 				)}
 
-				{/* 발행 전 검토와 발행 뒤 확인이 같은 자리다. 발행된 클립도 계속 보여준다 —
-				    "지금 시청자에게 나가 있는 게 뭔가"를 여기 말고 볼 데가 없다.
+				{/* 올리기 전 검토와 올린 뒤 확인이 같은 자리다. 올린 클립도 계속 보여준다 — 댓글 답글이 이 숏폼을 가리킨다.
 				    🔴 만든 클립이 후보보다 **위**다. 한 질문씩 보는 화면이 되면서 후보 셋(대사 전문)을 다
-				    지나야 [발행] 이 나오던 것을 뒤집었다. 아직 안 만들었으면 후보가 곧 첫 내용이다. */}
+				    지나야 다음 행동이 나오던 것을 뒤집었다. 아직 안 만들었으면 후보가 곧 첫 내용이다. */}
 				{showClip && cluster.clip && (
 					<section className="sm-qd__section">
-						<h4 className="sm-qd__label">
-							{cluster.status === "PUBLISHED" ? "시청자에게 나간 숏폼" : "만든 숏폼"}
-						</h4>
+						<h4 className="sm-qd__label">{cluster.clip.uploaded ? "유튜브에 올린 숏폼" : "만든 숏폼"}</h4>
 						<ClusterClip
 							clip={cluster.clip}
 							sourceId={sourceId}
-							status={cluster.status}
 							busy={pending}
-							onPublish={(next, clipId) => onAct(() => publishClip(clipId, next))}
 							onDecline={() => onAct(() => patchCluster(cluster.id, { status: "DECLINED" }))}
 						/>
 					</section>
@@ -628,16 +632,20 @@ function ClusterDetail({
 interface ClusterClipProps {
 	clip: ShortsClusterClip;
 	sourceId: number;
-	status: ShortsCluster["status"];
 	busy: boolean;
-	onPublish: (published: boolean, clipId: number) => void;
 	onDecline: () => void;
 }
 
-/** 만들어진 숏폼 하나. 크리에이터가 발행 여부를 정하는 데 필요한 것만 놓는다. */
-function ClusterClip({ clip, sourceId, status, busy, onPublish, onDecline }: ClusterClipProps) {
-	// 🔴 judge 가 NG 를 준 클립을 그대로 발행하는 것이 이 화면이 막으려는 사고다. 그래서 소견을
-	// 글자 하나로 흘리지 않고 블록 테두리까지 바꾼다 — 발행 버튼이 바로 옆에 있다.
+/**
+ * 만들어진 숏폼 하나. 크리에이터가 올릴지 말지를 정하는 데 필요한 것만 놓는다.
+ *
+ * 🔴 여기서 바로 올리지 않는다. 올리기는 제목 · 설명 · 공개 범위를 사람이 정하는 일이라(개발자 정책 III.E.3)
+ * 그 창이 있는 **공개 탭**으로 보낸다. 2026-11-30 까지 이 자리에 있던 [발행] 은 우리 시청자 페이지에 내보내는
+ * 버튼이었고 그 페이지와 함께 없어졌다.
+ */
+function ClusterClip({ clip, sourceId, busy, onDecline }: ClusterClipProps) {
+	// 🔴 judge 가 NG 를 준 클립을 그대로 올리는 것이 이 화면이 막으려는 사고다. 그래서 소견을
+	// 글자 하나로 흘리지 않고 블록 테두리까지 바꾼다 — 올리러 가는 버튼이 바로 옆에 있다.
 	const ng = clip.llmVerdict === "NG";
 	return (
 		<div className={`sm-cluster__clip${ng ? " sm-cluster__clip--ng" : ""}`}>
@@ -680,56 +688,28 @@ function ClusterClip({ clip, sourceId, status, busy, onPublish, onDecline }: Clu
 				{clip.reason && <p className="sm-cluster__reason">{clip.reason}</p>}
 
 				<div className="sm-actions sm-cluster__clipactions">
-					{status === "REVIEW" ? (
-						<>
-							{/* NG 에는 강조를 빼서 손이 먼저 가지 않게 한다. 막지는 않는다 — 판정은 LLM 이고
-							    최종 판단은 사람이다. */}
-							<button
-								type="button"
-								className={`button button--small${ng ? "" : " sm-go"}`}
-								disabled={busy || !clip.rendered}
-								onClick={() => onPublish(true, clip.id)}
-							>
-								발행
-							</button>
-							<button
-								type="button"
-								className="button button--small"
-								disabled={busy}
-								onClick={onDecline}
-							>
-								보류
-							</button>
-						</>
-					) : (
-						<>
-							<span className="sm-meta">시청자에게 발행됨</span>
-							<button
-								type="button"
-								className="button button--small button--danger"
-								disabled={busy}
-								onClick={() => onPublish(false, clip.id)}
-							>
-								내리기
-							</button>
-							<a
-								className="button button--small"
-								href={`/watch/${sourceId}`}
-								target="_blank"
-								rel="noreferrer"
-							>
-								시청자 화면 열기
-							</a>
-						</>
-					)}
+					{clip.uploaded && <span className="sm-meta">유튜브에 올림</span>}
+					{/* NG 에는 강조를 빼서 손이 먼저 가지 않게 한다. 막지는 않는다 — 판정은 LLM 이고
+					    최종 판단은 사람이다. 이미 올린 것도 강조하지 않는다(다시 올릴 수는 있다). */}
+					<Link
+						className={`button button--small${ng || clip.uploaded ? "" : " sm-go"}`}
+						to={`/studio/sources/${sourceId}/clips`}
+						title="공개 탭에서 제목 · 설명 · 공개 범위를 정해 유튜브에 올립니다"
+					>
+						{clip.uploaded ? "공개 탭에서 보기" : "공개 탭에서 올리기"}
+					</Link>
+					<button type="button" className="button button--small" disabled={busy} onClick={onDecline}>
+						보류
+					</button>
 				</div>
 			</div>
 		</div>
 	);
 }
 
-function badge(status: ShortsCluster["status"]): string {
-	return status.toLowerCase().replace("_", "-");
+/** 배지 색. 올린 것은 상태가 REVIEW 여도 따로 칠한다 — 예전 `PUBLISHED` 의 색(`sm-status--published`)을 그대로 쓴다. */
+function badge(cluster: ShortsCluster): string {
+	return uploaded(cluster) ? "published" : cluster.status.toLowerCase().replace("_", "-");
 }
 
 

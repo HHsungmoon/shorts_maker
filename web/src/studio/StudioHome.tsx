@@ -77,9 +77,6 @@ function Card({ source, guide }: { source: ShortsSourceListItem; guide: boolean 
 				) : (
 					<span className="sm-home-card__noimage">미리보기 없음</span>
 				)}
-				{/* 🔴 시청자 화면(/watch)에 안 보이는 영상만 표시한다. 모든 카드에 "공개 중" 을 달면 아무것도
-				    말하지 않는다 — 예외만 눈에 띄면 된다. */}
-				{!source.published && <span className="sm-home-card__flag">비공개</span>}
 				{/* 유튜브 플레이어와 같은 표기(1:35:00). 원본이 1~2시간짜리 강연이라 "96분" 보다 읽기 쉽다. */}
 				{source.duration_sec ? <span className="sm-home-card__duration">{time(source.duration_sec)}</span> : null}
 			</div>
@@ -98,7 +95,8 @@ function Card({ source, guide }: { source: ShortsSourceListItem; guide: boolean 
 				<Stat
 					label="숏폼"
 					value={source.clip_count}
-					extra={source.clip_count > 0 ? `공개 ${source.published_clip_count}` : undefined}
+					// 유튜브에 올린 숏폼 수(clip_uploads 의 DONE). 2026-11-30 까지는 우리 페이지에 발행한 수였다.
+					extra={source.clip_count > 0 ? `올림 ${source.uploaded_clip_count}` : undefined}
 				/>
 			</dl>
 		</Link>

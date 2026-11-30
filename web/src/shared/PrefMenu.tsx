@@ -4,7 +4,7 @@ import type { Theme } from "./theme";
 
 /**
  * 눌러서 펼치는 고르기 메뉴. 색상·여백이 같은 모양이어야 둘이 한 묶음의 설정으로 읽힌다.
- * 시청자 화면의 레이아웃 고르기도 이걸 쓴다 — 그래서 studio 가 아니라 shared 에 있다.
+ * 2026-11-30 에 걷어낸 시청자 화면의 레이아웃 고르기도 이걸 썼다 — 그래서 studio 가 아니라 shared 에 있다.
  */
 export function PrefMenu({
 	label,

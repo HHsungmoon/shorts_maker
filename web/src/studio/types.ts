@@ -38,9 +38,7 @@ export interface ShortsSource {
 	duration_sec: number | null;
 	origin: string | null;
 	status: string;
-	/** 🔴 시청자 화면(/watch)에 이 영상이 보이는가. false 면 공개 API 에서 404 다. */
-	published: boolean;
-	/** 유튜브에서 받았으면 영상 id. 없으면 시청자 화면이 임베드 플레이어를 못 띄운다. */
+	/** 유튜브에서 받았으면 영상 id. 없으면 자막 · 댓글 · 채팅을 유튜브에서 가져올 수 없다. */
 	youtube_id: string | null;
 	channel: string | null;
 	/**
@@ -82,7 +80,8 @@ export interface ShortsSourceListItem extends ShortsSource {
 	/** 🔴 아직 답하지 않은 질문 묶음. 홈에서 이 영상을 열 이유가 바로 이 숫자다(tease §3). */
 	open_cluster_count: number;
 	clip_count: number;
-	published_clip_count: number;
+	/** 그중 유튜브에 올린 적이 있는 숏폼 수(`clip_uploads` 의 DONE). 같은 클립을 여러 번 올려도 1이다. */
+	uploaded_clip_count: number;
 }
 
 export interface ShortsSegment {
@@ -156,11 +155,9 @@ export interface ShortsClip {
 	reason: string | null;
 	// Postgres boolean(2026-09-06). 예전 SQLite 는 0/1 이었다.
 	rendered: boolean;
-	/** 🔴 null 이면 시청자에게 보이지 않는다. 이 컬럼 하나가 공개 여부의 전부다. */
-	published_at: string | null;
 	/** 조각 합. 조합 클립에서는 start/end 가 봉투라 이쪽이 실제 길이다. */
 	total_sec: number | null;
-	/** 시청자 목록에 보이는 제목. 기본값은 질문(답하기) 또는 구간 설명(기준)이고 고칠 수 있다. */
+	/** 공개 탭 카드에 보이고 유튜브 업로드 제목의 출발점이다. 기본값은 질문(답하기) 또는 구간 설명(기준)이고 고칠 수 있다. */
 	title: string | null;
 	/** 🔴 이 클립이 어디서 나왔나. 질문에서 나왔으면 그 대표 문장, 기준에서 나왔으면 null. */
 	question: string | null;
@@ -620,20 +617,18 @@ export type TranscriptDiff =
 
 // ---------------------------------------------------------------- 시청자 질문 묶기
 
-/** 질문 원문 하나. 좋아요는 클러스터가 아니라 질문에 붙어서 재집계에도 보존된다. */
+/** 질문 원문 하나. */
 export interface ShortsClusterQuestion {
 	id: number;
 	text: string;
 	created_at: string;
 	/**
 	 * 어디서 왔나(tease §3-5). `live_chat` 은 끝난 라이브의 채팅 다시보기, `comment` 는 유튜브 댓글에서
-	 * 가져온 것이다.
+	 * 가져온 것이다. `page` 는 2026-11-30 에 걷어낸 우리 시청자 페이지에서 받은 것 — 새로 생기지 않고 옛 행만 있다.
 	 */
 	origin: "page" | "live_chat" | "comment";
-	/** 채팅이 달린 영상 안의 초. 우리 페이지 질문은 null. */
+	/** 채팅이 달린 영상 안의 초. 채팅이 아니면 null. */
 	asked_at_sec: number | null;
-	// SQL 이 센 좋아요 수(question_likes 조인). 서버가 계산해 주므로 화면에서 다시 세지 않는다.
-	likes: number;
 	/** 유튜브 댓글이면 거기 단 가장 최근 답글(tease §7-5). 묶인 질문에만 온다 — 미분류 목록엔 없다. */
 	reply?: QuestionReplyState | null;
 }
@@ -671,7 +666,8 @@ export interface ShortsCluster {
 	id: number;
 	source_id: number;
 	canonical_text: string;
-	status: "OPEN" | "IN_PROGRESS" | "REVIEW" | "PUBLISHED" | "DECLINED" | "UNANSWERABLE";
+	/** 🔴 `PUBLISHED` 는 2026-11-30 에 없앴다. 만든 숏폼이 있는 상태는 `REVIEW` 이고, 유튜브에 올렸는지는 `clip.uploaded` 다. */
+	status: "OPEN" | "IN_PROGRESS" | "REVIEW" | "DECLINED" | "UNANSWERABLE";
 	/** 이 클러스터에 답하려고 띄운 run. 클립이 나오기 전에도 진행을 보여주려고 둔다. */
 	run_id: number | null;
 	/**
@@ -687,7 +683,6 @@ export interface ShortsCluster {
 	updated_at: string;
 	// 🔴 `c.*` 에 얹힌 SQL 집계라 스네이크다(answers/clusters.demand). 파이썬이 계산한 게 아니다.
 	question_count: number;
-	like_count: number;
 	questions: ShortsClusterQuestion[];
 	/** 이 묶음에 답한 클립. 아직 [답하기] 를 안 눌렀거나 컷이 안 나왔으면 null 이다. */
 	clip: ShortsClusterClip | null;
@@ -702,14 +697,14 @@ export interface ShortsCluster {
  * 묶음 하나에 답한 클립 + judge 소견(answers/clusters.clip_of). 묶음당 하나이며, 다시 답하면
  * 새 run 의 클립으로 갈린다.
  *
- * 🔴 `llmVerdict`/`llmNote` 가 여기 실린 이유는 크리에이터가 **발행 전에** 봐야 하기 때문이다 —
- * 자립하지 않는다고 판정된 클립이 조용히 발행되면 시청자가 먼저 발견한다.
+ * 🔴 `llmVerdict`/`llmNote` 가 여기 실린 이유는 크리에이터가 **올리기 전에** 봐야 하기 때문이다 —
+ * 자립하지 않는다고 판정된 클립이 조용히 유튜브에 올라가면 시청자가 먼저 발견한다.
  */
 export interface ShortsClusterClip {
 	id: number;
 	rendered: boolean;
-	/** 발행 시각. null 이면 아직 시청자에게 안 보인다. */
-	published_at: string | null;
+	/** 이 클립을 유튜브에 올린 적이 있나(`clip_uploads` 의 DONE). 우리 페이지 발행(`published_at`)이 있던 자리다. */
+	uploaded: boolean;
 	total_sec: number | null;
 	reason: string | null;
 	score: number | null;
@@ -755,48 +750,10 @@ export interface ShortsCandidatePart {
 }
 
 export interface ShortsClusterList {
-	/** 서버가 수요 순(질문 수 → 좋아요 순)으로 준다. 프론트에서 다시 정렬하지 않는다. */
+	/** 서버가 수요 순(묶인 질문 수)으로 준다. 프론트에서 다시 정렬하지 않는다. */
 	clusters: ShortsCluster[];
 	/** 아직 어느 그룹에도 안 붙은 질문. 이게 0 이면 [집계] 를 눌러도 할 일이 없다. */
 	unclustered: ShortsClusterQuestion[];
-}
-
-/**
- * 숏폼 하나의 퍼널 (tease §9, `GET /api/sources/{id}/insights`).
- *
- * 🔴 값은 **사람 수**다(이벤트 수가 아니다). 같은 사람이 세 번 돌려 봐도 1이다 —
- * 근거는 backend `answers/events.py::funnel` 주석.
- */
-export interface ShortsFunnelRow {
-	clip_id: number;
-	cluster_id: number | null;
-	published_at: string;
-	total_sec: number | null;
-	/** 목록에 보이는 이름. 크리에이터가 고친 제목이 있으면 그것, 없으면 질문 대표 문장. */
-	label: string | null;
-	/** 질문에서 나온 숏폼만 값이 있다. null 이면 크리에이터가 자기 기준으로 뽑은 것이다. */
-	question: string | null;
-	short_play: number;
-	short_complete: number;
-	cta_click: number;
-	origin_seek: number;
-	origin_play: number;
-}
-
-export interface ShortsInsights {
-	/** 퍼널 칸의 순서. 서버가 정하고 화면은 그대로 그린다 — 두 곳에서 순서를 정하면 어긋난다. */
-	kinds: string[];
-	clips: ShortsFunnelRow[];
-	totals: {
-		viewers: number;
-		question_post: number;
-		like: number;
-		short_play: number;
-		short_complete: number;
-		cta_click: number;
-		origin_seek: number;
-		origin_play: number;
-	};
 }
 
 /**
@@ -811,7 +768,6 @@ export interface ShortsReport {
 		title: string;
 		channel: string | null;
 		durationSec: number | null;
-		published: boolean;
 	};
 	summary: {
 		questions: number;
@@ -881,7 +837,6 @@ export interface ShortsReportQuestion {
 	clusterId: number;
 	question: string;
 	askedBy: number;
-	likes: number;
 	/** 🔴 왜 답하지 못했는지. 목록만으로는 다음 회차에 무엇을 준비할지 알 수 없다. */
 	reason: string | null;
 	error: string | null;
@@ -894,11 +849,11 @@ export interface ShortsReportAnswered {
 	clusterId: number;
 	question: string;
 	askedBy: number;
-	likes: number;
 	clipId: number | null;
 	totalSec: number | null;
 	parts: number;
-	published: boolean;
+	/** 유튜브에 올린 적이 있나. */
+	uploaded: boolean;
 }
 
 export interface ShortsReportCost {
@@ -964,8 +919,8 @@ export interface PromptCatalog {
 
 // ---------------------------------------------------------------- 유튜브 성과 (GET /api/sources/{id}/youtube/stats)
 //
-// 🔴 우리 시청자 퍼널(ShortsInsights · viewer_events)과 **다른 타입**이다. 섞지 않는다 — 시청자 페이지는 없어질 수
-// 있다(사용자 결정 2026-11-01, tease §7-6).
+// 성과를 말하는 타입은 이것뿐이다. 우리 시청자 퍼널(ShortsInsights · viewer_events)은 2026-11-30 에 시청자
+// 페이지와 함께 걷어냈다(tease §7-6).
 
 /** 숏폼 하나의 마지막으로 가져온 수치. 분석 값이 null 이면 "아직 처리 전" 이다(0 이 아니다). */
 export interface YoutubeShortStats {

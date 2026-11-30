@@ -16,7 +16,6 @@ import type {
 	ShortsCluster,
 	ShortsClusterList,
 	ShortsCost,
-	ShortsInsights,
 	ShortsJob,
 	ShortsMediaList,
 	ShortsRemoval,
@@ -91,8 +90,8 @@ export function createChunk(sourceId: number, range: ChunkRange = {}): Promise<S
 /**
  * 숏폼 제목을 고친다.
  *
- * 🔴 기본값(질문 문장 또는 구간 설명)은 제목으로 쓰라고 쓴 문장이 아니다. 시청자 목록에 그대로
- * 보이므로 고칠 길이 있어야 한다.
+ * 🔴 기본값(질문 문장 또는 구간 설명)은 제목으로 쓰라고 쓴 문장이 아니다. 공개 탭 카드와 유튜브
+ * 업로드 제목 칸에 그대로 들어가므로 고칠 길이 있어야 한다.
  */
 export function patchClipTitle(clipId: number, title: string): Promise<{ id: number; title: string }> {
 	return request<{ id: number; title: string }>(`/api/clips/${clipId}`, {
@@ -101,21 +100,12 @@ export function patchClipTitle(clipId: number, title: string): Promise<{ id: num
 	});
 }
 
-// 🔴 발행하면 이 영상이 로그인 없는 시청자에게 보인다(질문·좋아요 포함). 되돌리려면 unpublish.
-export function publishSource(sourceId: number, published: boolean): Promise<{ published: boolean }> {
-	const action = published ? "publish" : "unpublish";
-	return request<{ published: boolean }>(`/api/sources/${sourceId}/${action}`, { method: "POST" });
-}
-
 export function fetchShortsSources(): Promise<ShortsSourceListItem[]> {
 	return request<ShortsSourceListItem[]>("/api/sources");
 }
 
 /**
  * 유튜브 썸네일. 저장하지 않고 id 에서 만든다 — 영상이 바뀌면 썸네일도 따라 바뀐다.
- *
- * watch/api.ts 에 같은 함수가 있지만 가져오지 않는다. 두 트리는 lazy 로 갈라져 있어서(App.tsx)
- * import 하나로 시청자 코드가 스튜디오 청크에 딸려 들어온다.
  */
 export function thumbnailUrl(youtubeId: string): string {
 	return `https://i.ytimg.com/vi/${youtubeId}/hqdefault.jpg`;
@@ -266,9 +256,8 @@ export function segmentPreviewUrl(segmentId: number): string {
 
 // ---------------------------------------------------------------- 시청자 질문 묶기
 
-// 🔴 집계는 크리에이터가 누를 때만 돈다(update_plan D11). 질문이 등록될 때마다 자동으로 돌리면
-// 로그인 없는 공개 경로가 유료 API 를 부르는 셈이라 그 자체가 공격면이다.
-// 재집계는 증분이라 몇 번을 눌러도 기존 소속과 좋아요는 그대로다.
+// 🔴 집계는 크리에이터가 누를 때만 돈다(update_plan D11) — 취합은 크리에이터의 행동이고 유료 API 를 부른다.
+// 재집계는 증분이라 몇 번을 눌러도 기존 소속은 그대로다.
 export function aggregateQuestions(sourceId: number): Promise<ShortsJob> {
 	return request<ShortsJob>(`/api/sources/${sourceId}/aggregate`, { method: "POST" });
 }
@@ -311,14 +300,14 @@ export function fetchClusters(sourceId: number): Promise<ShortsClusterList> {
 	return request<ShortsClusterList>(`/api/sources/${sourceId}/clusters`);
 }
 
-// 응답은 `question_clusters` 행 하나뿐이다 — 수요 집계(question_count/like_count)와 질문 원문은
+// 응답은 `question_clusters` 행 하나뿐이다 — 수요 집계(question_count)와 질문 원문은
 // 목록 엔드포인트가 조인해서 만드는 값이라 여기엔 없다. 그래서 반환 타입에서 빼두고,
 // 화면은 이 값을 쓰지 않고 목록을 다시 읽는다.
 export function patchCluster(
 	clusterId: number,
 	body: { canonicalText?: string; status?: string },
-): Promise<Omit<ShortsCluster, "question_count" | "like_count" | "questions" | "clip">> {
-	return request<Omit<ShortsCluster, "question_count" | "like_count" | "questions" | "clip">>(
+): Promise<Omit<ShortsCluster, "question_count" | "questions" | "clip">> {
+	return request<Omit<ShortsCluster, "question_count" | "questions" | "clip">>(
 		`/api/clusters/${clusterId}`,
 		{ method: "PATCH", body },
 	);
@@ -329,18 +318,6 @@ export function patchCluster(
 // 잡이 죽으면 서버가 클러스터를 OPEN 으로 되돌려 두므로 그냥 다시 누르면 된다.
 export function answerCluster(clusterId: number): Promise<ShortsJob> {
 	return request<ShortsJob>(`/api/clusters/${clusterId}/answer`, { method: "POST" });
-}
-
-// 🔴 발행하면 이 클립이 로그인 없는 시청자에게 보인다. 클러스터 상태(REVIEW ↔ PUBLISHED)는
-// 서버가 같은 트랜잭션에서 함께 옮긴다 — 화면에서 patchCluster 를 따로 부르면 안 된다.
-export function publishClip(clipId: number, published: boolean): Promise<{ published: boolean }> {
-	const action = published ? "publish" : "unpublish";
-	return request<{ published: boolean }>(`/api/clips/${clipId}/${action}`, { method: "POST" });
-}
-
-/** 숏폼별 퍼널(재생 → 완주 → CTA → 원본 이동 → 원본 재생). */
-export function fetchInsights(sourceId: number): Promise<ShortsInsights> {
-	return request<ShortsInsights>(`/api/sources/${sourceId}/insights`);
 }
 
 /**

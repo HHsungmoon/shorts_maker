@@ -50,12 +50,13 @@ export function ReportTab({ view }: { view: SourceView }) {
 
 	// 막대표에 올릴 질문 — 상태와 상관없이 전부, 물은 사람 순. 같은 질문이 두 목록에 들지 않는다(서버가 가른다).
 	const ranked: ChartRow[] = [
-		...data.answered.map((row) => ({ id: row.clusterId, question: row.question, askedBy: row.askedBy, likes: row.likes, status: "answered" as const })),
-		...data.missing.map((row) => ({ id: row.clusterId, question: row.question, askedBy: row.askedBy, likes: row.likes, status: "missing" as const })),
-		...data.waiting.map((row) => ({ id: row.clusterId, question: row.question, askedBy: row.askedBy, likes: row.likes, status: "waiting" as const })),
-		...data.declined.map((row) => ({ id: row.clusterId, question: row.question, askedBy: row.askedBy, likes: row.likes, status: "declined" as const })),
-	].sort((x, y) => y.askedBy - x.askedBy || y.likes - x.likes);
-	const published = data.answered.filter((row) => row.published).length;
+		...data.answered.map((row) => ({ id: row.clusterId, question: row.question, askedBy: row.askedBy, status: "answered" as const })),
+		...data.missing.map((row) => ({ id: row.clusterId, question: row.question, askedBy: row.askedBy, status: "missing" as const })),
+		...data.waiting.map((row) => ({ id: row.clusterId, question: row.question, askedBy: row.askedBy, status: "waiting" as const })),
+		...data.declined.map((row) => ({ id: row.clusterId, question: row.question, askedBy: row.askedBy, status: "declined" as const })),
+	].sort((x, y) => y.askedBy - x.askedBy);
+	// 유튜브에 올린 적이 있는 답(clip_uploads 의 DONE). 2026-11-30 까지는 우리 페이지 발행 여부였다.
+	const uploaded = data.answered.filter((row) => row.uploaded).length;
 
 	return (
 		<div className="sm-report">
@@ -72,7 +73,7 @@ export function ReportTab({ view }: { view: SourceView }) {
 				<Kpi
 					label="답한 묶음"
 					value={summary.answered}
-					sub={`발행 ${published} · 미발행 ${summary.answered - published}`}
+					sub={`유튜브에 올림 ${uploaded} · 안 올림 ${summary.answered - uploaded}`}
 					tone="good"
 				/>
 				<Kpi
@@ -109,7 +110,7 @@ export function ReportTab({ view }: { view: SourceView }) {
 						<Section
 							title="할 일 — 아직 답하기를 안 누른 질문"
 							hint="영상에 답이 있는지 아직 확인하지 않았습니다. 많이 물은 순입니다."
-							rows={[...data.waiting].sort((x, y) => y.askedBy - x.askedBy || y.likes - x.likes)}
+							rows={[...data.waiting].sort((x, y) => y.askedBy - x.askedBy)}
 							empty=""
 							sourceId={sourceId}
 						/>
@@ -141,8 +142,8 @@ export function ReportTab({ view }: { view: SourceView }) {
 											{row.totalSec !== null && ` · ${Math.round(row.totalSec)}초`}
 											{row.parts > 1 && ` · ${row.parts}조각을 이어붙임`}
 										</span>
-										<span className={`sm-report__pub${row.published ? " sm-report__pub--on" : ""}`}>
-											{row.published ? "발행됨" : "미발행"}
+										<span className={`sm-report__pub${row.uploaded ? " sm-report__pub--on" : ""}`}>
+											{row.uploaded ? "유튜브에 올림" : "안 올림"}
 										</span>
 									</li>
 								))}
@@ -197,7 +198,6 @@ interface ChartRow {
 	id: number;
 	question: string;
 	askedBy: number;
-	likes: number;
 	status: ChartStatus;
 }
 
@@ -215,8 +215,8 @@ const CHART_ROWS = 8;
 /**
  * 가장 많이 물은 질문 — 가로 막대(개선안 F2 의 표). 길이는 **질문한 사람 수**다.
  *
- * 🔴 좋아요가 아니라 사람 수로 줄을 세운다. 좋아요는 목소리 큰 소수가 순위를 끈다(Canny 같은 투표 보드의
- * 오래된 비판). 좋아요는 옆에 숫자로만 둔다. 막대 색은 그 질문이 어디까지 왔는지(답함·영상에 없음·아직)다.
+ * 줄은 사람 수로 세운다. 막대 색은 그 질문이 어디까지 왔는지(답함·영상에 없음·아직)다.
+ * (좋아요는 처음부터 순위에 쓰지 않았고 — 목소리 큰 소수가 순위를 끈다 — 2026-11-30 에 좋아요 자체가 없어졌다.)
  */
 function AskedChart({ rows }: { rows: ChartRow[] }) {
 	const shown = rows.slice(0, CHART_ROWS);
@@ -241,7 +241,7 @@ function AskedChart({ rows }: { rows: ChartRow[] }) {
 					<li
 						key={row.id}
 						className="sm-chart__row"
-						title={`${row.question} — ${row.askedBy}명 · 좋아요 ${row.likes} · ${STATUS_TEXT[row.status]}`}
+						title={`${row.question} — ${row.askedBy}명 · ${STATUS_TEXT[row.status]}`}
 					>
 						<span className="sm-chart__label">{row.question}</span>
 						<span className="sm-chart__track">
@@ -316,7 +316,6 @@ function Section({
 							<p className="sm-report__q">
 								{row.question}
 								<span className="sm-meta"> · {row.askedBy}명이 물음</span>
-								{row.likes > 0 && <span className="sm-meta"> · 좋아요 {row.likes}</span>}
 								{sourceId !== undefined && (
 									<Link
 										className="sm-report__go"
@@ -383,7 +382,7 @@ function asText(data: ShortsReport): string {
 	}
 	data.answered.forEach((row, n) => {
 		const length = row.totalSec === null ? "" : ` · ${Math.round(row.totalSec)}초`;
-		lines.push(`${n + 1}. ${row.question}${length} · ${row.published ? "발행됨" : "미발행"}`);
+		lines.push(`${n + 1}. ${row.question}${length} · ${row.uploaded ? "유튜브에 올림" : "안 올림"}`);
 	});
 	lines.push(
 		"",

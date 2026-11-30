@@ -5,7 +5,6 @@ import {
 	draftOverview,
 	fetchUtterances,
 	patchSource,
-	publishSource,
 	importCaptions,
 	runSegment,
 	runStt,
@@ -146,46 +145,6 @@ export function PrepareTab({ view }: { view: SourceView }) {
 				</StepHead>
 				{data && (
 					<>
-						<div className="sm-prep__row">
-							<div className="sm-prep__label">
-								시청자 공개
-								<span className="sm-meta">끄면 시청자 화면에서 사라집니다</span>
-							</div>
-							<div className="sm-prep__value sm-actions">
-								<button
-									type="button"
-									role="switch"
-									aria-checked={data.source.published}
-									aria-label="시청자 공개"
-									className={`sm-switch${data.source.published ? " sm-switch--on" : ""}`}
-									disabled={jobBusy || data.source.status !== "DONE"}
-									onClick={() =>
-										act(async () => {
-											await publishSource(data.source.id, !data.source.published);
-											reload();
-										})
-									}
-								>
-									<span className="sm-switch__knob" />
-								</button>
-								<span>{data.source.published ? "공개 중" : "비공개"}</span>
-								{/* 🔴 임베드 id 가 없으면 시청자가 영상을 못 본다. 발행 자체는 막지 않는다 —
-								    질문만 받는 영상이 있을 수 있어서, 경고만 하고 판단은 사람에게 맡긴다. */}
-								{!data.source.youtube_id && (
-									<span className="sm-prep__warn">유튜브 id 가 없어 시청자가 원본을 못 봅니다</span>
-								)}
-								{data.source.published && (
-									<a
-										className="sm-actions--end"
-										href={`/watch/${data.source.id}`}
-										target="_blank"
-										rel="noreferrer"
-									>
-										시청자 화면 열기 ↗
-									</a>
-								)}
-							</div>
-						</div>
 						<SourceInfoEditor
 							key={data.source.id}
 							sourceId={data.source.id}
@@ -1168,7 +1127,7 @@ function TimeField({
  * 원본 정보 — 제목 · 유튜브 id · 영상 개요. 사람이 고치는 값 셋을 한 자리에 모은다.
  *
  * **제목**은 파일로 등록한 원본이면 파일 이름이다(`media/{name}/register` 가 `path.stem` 을 쓴다).
- * 🔴 그 값이 시청자 화면까지 그대로 나가서 `MVqTWMg4n0o` 가 사람 앞에 보였다(2026-09-19).
+ * 🔴 그 값이 화면에 그대로 나가서 `MVqTWMg4n0o` 가 사람 앞에 보였다(2026-09-19).
  *
  * **유튜브 id** 가 없으면 시청자가 원본을 못 본다(임베드 플레이어가 이 값으로 연다). 파일로
  * 올린 원본에는 없어서, 전에는 psql 로 넣어야 했다. URL 을 통째로 붙여넣어도 서버가 id 만 뽑는다.
@@ -1255,7 +1214,7 @@ function SourceInfoEditor({
 			<label className="sm-prep__row">
 				<span className="sm-prep__label">
 					제목
-					<span className="sm-meta">시청자 화면에 그대로 보입니다</span>
+					<span className="sm-meta">영상 목록과 이 화면 위에 그대로 보입니다</span>
 				</span>
 				<span className="sm-prep__value">
 					<input
@@ -1272,7 +1231,7 @@ function SourceInfoEditor({
 			<label className="sm-prep__row">
 				<span className="sm-prep__label">
 					유튜브 id
-					<span className="sm-meta">시청자 화면의 플레이어가 이 값으로 원본을 엽니다. 주소를 붙여넣어도 됩니다</span>
+					<span className="sm-meta">자막 · 댓글 · 채팅을 이 값으로 유튜브에서 받아 옵니다. 주소를 붙여넣어도 됩니다</span>
 				</span>
 				<span className="sm-prep__value">
 					<input

@@ -26,9 +26,9 @@ export function StudioBrand({ onGuide }: { onGuide?: () => void }) {
 	const { authRequired, signOut } = useAuth();
 	return (
 		<div className="sm-bar__brand">
-			{/* 로고는 첫 화면(`/`)으로 간다. 영상 목록은 영상 화면의 ← 가 맡는다. */}
-			<Link to="/" className="sm-bar__home" title="첫 화면">
-				<img src={LOGO_SRC} alt={`${PRODUCT_NAME} 첫 화면`} />
+			{/* 로고는 영상 목록(`/studio`)으로 간다. 첫 화면(`/`)은 2026-11-30 에 걷어냈다 — 지금 `/` 는 여기로 튕긴다. */}
+			<Link to="/studio" className="sm-bar__home" title="영상 목록">
+				<img src={LOGO_SRC} alt={`${PRODUCT_NAME} 영상 목록`} />
 			</Link>
 			<span className="sm-bar__account">
 				{/* 🔴 보기 전용도 누른다. 서버의 무엇도 바꾸지 않고, 물어볼 사람 없이 들어온 방문자에게 가장 필요하다. */}

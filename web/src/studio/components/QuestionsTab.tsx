@@ -4,7 +4,7 @@ import type { SourceView } from "../SourcePage";
 
 /**
  * 질문이 첫 탭인 건 제품 정의 그대로다(tease §3) — 시청자가 묻고, 크리에이터가 묶고,
- * 답하고, 발행한다. 준비 단계는 그 앞에 한 번 해두는 일이라 매일 보는 자리를 차지하면
+ * 답하고, 유튜브에 올린다. 준비 단계는 그 앞에 한 번 해두는 일이라 매일 보는 자리를 차지하면
  * 안 된다.
  */
 export function QuestionsTab({ view }: { view: SourceView }) {
@@ -23,7 +23,6 @@ export function QuestionsTab({ view }: { view: SourceView }) {
 			{data && (
 				<ClusterPanel
 					sourceId={data.source.id}
-					published={data.source.published}
 					busy={jobBusy}
 					list={clusters}
 					onJob={submit}

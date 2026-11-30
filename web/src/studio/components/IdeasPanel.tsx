@@ -112,13 +112,7 @@ export function IdeasPanel({ view }: { view: SourceView }) {
 function describe(clip: ShortsClip): string {
 	const from = clip.question ? "시청자 질문" : clip.idea_id !== null ? "AI 추천" : "직접 고르기";
 	const state =
-		clip.uploads.length > 0
-			? "유튜브에 올림"
-			: clip.published_at !== null
-				? "공개 중"
-				: clip.rendered
-					? "렌더됨"
-					: "렌더 전";
+		clip.uploads.length > 0 ? "유튜브에 올림" : clip.rendered ? "렌더됨" : "렌더 전";
 	return `${from} · ${state}`;
 }
 
@@ -136,9 +130,9 @@ function IdeaCard({ idea, ideas, view }: { idea: ShortsIdea; ideas: ShortsIdeas;
 	const own = clips.find(
 		(clip) => clip.idea_id === ideas.id && clip.concept === idea.concept && clip.segment_id === idea.segment_id,
 	);
-	// 같은 구간을 쓰는 다른 클립. 여럿이면 밖에 나간 것(올림 · 공개)을 먼저 보인다 — 겹치면 곤란한 쪽이 그것이다.
+	// 같은 구간을 쓰는 다른 클립. 여럿이면 유튜브에 올린 것을 먼저 보인다 — 겹치면 곤란한 쪽이 그것이다.
 	const others = own ? [] : clips.filter((clip) => clip.segment_ids.includes(idea.segment_id));
-	const other = others.find((clip) => clip.uploads.length > 0 || clip.published_at !== null) ?? others[0];
+	const other = others.find((clip) => clip.uploads.length > 0) ?? others[0];
 	const making = jobBusy && job?.kind === "cut" && job.target === `segment ${idea.segment_id}`;
 
 	return (
