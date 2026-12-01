@@ -152,11 +152,13 @@ export function StudioBanners({
 				</div>
 			)}
 			{/* 🔴 남이 돌리는 중. 이 배너가 없으면 "왜 내 것만 거절되지" 의 답이 화면 어디에도 없다 —
-			    서버는 한 번에 하나만 받는다(409). **무엇이 언제부터**만 말한다 — 누가 눌렀는지는
-			    아직 싣지 않는다(잡을 워크스페이스로 가르는 5단계의 몫이다). */}
+			    서버는 한 번에 하나만 받는다(409). **무엇이 언제부터**만 말한다.
+			    🔴 다른 워크스페이스의 잡이면 서버가 무엇인지를 가린다(update_plan D21) — "언제부터" 만 남는다. */}
 			{foreignJob && (
 				<div className="notice">
-					다른 창에서 {STAGE_LABEL[foreignJob.kind] ?? foreignJob.kind} 실행 중…
+					{foreignJob.otherWorkspace
+						? "서버가 다른 팀의 작업을 처리하는 중…"
+						: `다른 창에서 ${STAGE_LABEL[foreignJob.kind] ?? foreignJob.kind} 실행 중…`}{" "}
 					({elapsed(foreignJob.createdAt)} 경과) · 한 번에 하나만 돌기 때문에 지금 실행을 누르면
 					거절됩니다
 				</div>

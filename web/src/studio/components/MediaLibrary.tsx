@@ -24,16 +24,14 @@ function minutes(seconds: number | null): string {
 
 export function MediaLibrary({ media, onDelete, busy }: Props) {
 	const { disk } = media;
-	const usedPct = Math.round((disk.usedBytes / disk.totalBytes) * 100);
 
 	return (
 		<section className="sm-panel">
 			<div className="sm-actions">
 				<strong>저장된 영상 {media.items.length}개</strong>
 				<span className="sm-actions--end sm-meta">
-					디스크 {size(disk.totalBytes)} 중 {size(disk.usedBytes)} 사용 ({usedPct}%) · 남은 공간{" "}
-					{size(disk.freeBytes)} · 영상 {size(disk.sourcesBytes)} · 작업파일{" "}
-					{size(disk.workBytes)}
+					이 워크스페이스의 영상 {size(disk.sourcesBytes)} · 작업파일 {size(disk.workBytes)} · 서버에 남은 공간{" "}
+					{size(disk.freeBytes)}
 				</span>
 			</div>
 

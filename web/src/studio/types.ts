@@ -28,6 +28,8 @@ export interface ShortsJob {
 	 * 돌려주는 잡이 있다(개요 초안). 그건 여기로만 온다.
 	 */
 	result: unknown;
+	/** 다른 워크스페이스의 잡이다 — 서버가 종류 · 대상 · 결과를 가리고 "언제부터" 만 준다(`/status` 의 activeJob 에만 온다). */
+	otherWorkspace?: boolean;
 }
 
 export interface ShortsSource {
@@ -482,9 +484,9 @@ export interface ShortsMediaItem {
 	durationSec: number | null;
 }
 
+/** 이 워크스페이스가 쓰는 양(`sourcesBytes` · `workBytes`)과 서버에 남은 자리. 디스크 전체의 크기 · 쓴 양은 오지 않는다 —
+ *  전체에서 내 것을 빼면 다른 팀의 양이 나온다. */
 export interface ShortsDisk {
-	totalBytes: number;
-	usedBytes: number;
 	freeBytes: number;
 	sourcesBytes: number;
 	workBytes: number;
