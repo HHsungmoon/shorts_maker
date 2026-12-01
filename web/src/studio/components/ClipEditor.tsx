@@ -36,6 +36,7 @@ import type { SourceView } from "../SourcePage";
 import { guideOpen } from "../guide";
 import { guideAttr } from "../guides/targets";
 import "../editor.css";
+import { studioPath } from "../../shared/workspace";
 
 /**
  * 숏폼 편집 화면(tease §5-10, P1).
@@ -620,7 +621,7 @@ export function ClipEditor({ view }: { view: SourceView }) {
 			<div className="sm-edit">
 				<p className="state state--error">편집 화면을 열지 못했습니다. ({state.error.message})</p>
 				<p className="sm-meta">
-					<Link to={`/studio/sources/${sourceId}/clips`}>← 완성 클립으로</Link>
+					<Link to={studioPath(`/sources/${sourceId}/clips`)}>← 완성 클립으로</Link>
 				</p>
 			</div>
 		);
@@ -996,7 +997,7 @@ export function ClipEditor({ view }: { view: SourceView }) {
 		<div className="sm-edit">
 			<Shortcuts onKey={onKey} />
 			<div className="sm-edit__head" {...guideAttr("edit-head")}>
-				<Link className="sm-edit__back" to={`/studio/sources/${sourceId}/clips`}>
+				<Link className="sm-edit__back" to={studioPath(`/sources/${sourceId}/clips`)}>
 					← 완성 클립
 				</Link>
 				<h2 className="sm-edit__title">{data.clip.title ?? `클립 ${data.clip.id}`}</h2>

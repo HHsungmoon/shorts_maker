@@ -11,6 +11,7 @@ import type { ReactNode } from "react";
 import type { PromptCatalog, PromptPart, PromptStage, PromptStandard } from "./types";
 import type { GuideTarget } from "./guides/targets";
 import "./prompts.css";
+import { studioPath } from "../shared/workspace";
 
 /**
  * 프롬프트 — 모델에게 무엇이 어떻게 들어가는가.
@@ -45,7 +46,7 @@ export function PromptsPage() {
 				<div className="sm-bar__row">
 					<h1 className="sm-bar__title">프롬프트</h1>
 					<span className="sm-bar__actions">
-						<Link to="/studio" className="button button--small">
+						<Link to={studioPath()} className="button button--small">
 							영상 목록으로
 						</Link>
 					</span>

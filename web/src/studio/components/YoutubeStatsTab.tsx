@@ -4,6 +4,7 @@ import { useAsync } from "../../shared/useAsync";
 import type { YoutubeShort, YoutubeStatsView } from "../types";
 import type { SourceView } from "../SourcePage";
 import { guideAttr } from "../guides/targets";
+import { studioPath } from "../../shared/workspace";
 
 /**
  * 유튜브 성과 — 이 영상에서 올린 숏폼이 유튜브에서 어떻게 되고 있나(tease §7-6, 2026-11-01).
@@ -54,20 +55,20 @@ export function YoutubeStatsTab({ view }: { view: SourceView }) {
 			</p>
 			{channel.connected && !channel.canAnalytics && (
 				<p className="sm-ytstats__warn">
-					연결할 때 성과(분석) 권한을 받지 못했습니다. <Link to="/studio">스튜디오 홈</Link>에서 유튜브를 끊고 다시 연결한 뒤
+					연결할 때 성과(분석) 권한을 받지 못했습니다. <Link to={studioPath()}>스튜디오 홈</Link>에서 유튜브를 끊고 다시 연결한 뒤
 					동의 화면의 권한을 모두 체크하세요.
 				</p>
 			)}
 			{!channel.connected && data.shorts.length > 0 && (
 				<p className="sm-ytstats__warn">
-					유튜브 채널이 연결돼 있지 않습니다. <Link to="/studio">스튜디오 홈</Link>에서 먼저 연결하세요.
+					유튜브 채널이 연결돼 있지 않습니다. <Link to={studioPath()}>스튜디오 홈</Link>에서 먼저 연결하세요.
 				</p>
 			)}
 
 			{data.shorts.length === 0 ? (
 				<section className="sm-report__card">
 					<p className="sm-meta">
-						이 영상에서 유튜브에 올린 숏폼이 없습니다. <Link to={`/studio/sources/${sourceId}/clips`}>공개 탭</Link>에서
+						이 영상에서 유튜브에 올린 숏폼이 없습니다. <Link to={studioPath(`/sources/${sourceId}/clips`)}>공개 탭</Link>에서
 						[유튜브에 올리기] 를 하면 여기 모입니다.
 					</p>
 				</section>

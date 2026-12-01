@@ -4,6 +4,7 @@ import { summarizeReactions } from "../api";
 import type { ShortsReactions, ShortsReactionTheme, ShortsReview } from "../types";
 import type { SourceView } from "../SourcePage";
 import { guideAttr } from "../guides/targets";
+import { studioPath } from "../../shared/workspace";
 
 /**
  * 시청자 반응 — 질문이 아닌 유튜브 댓글(tease §3-6, 2026-11-01).
@@ -46,13 +47,13 @@ export function ReactionsSection({ view, reactions }: { view: SourceView; reacti
 				{reactions.total === 0 ? (
 					<>
 						아직 댓글을 가져오지 않았습니다.{" "}
-						<Link to={`/studio/sources/${sourceId}/questions`}>질문 탭</Link>에서 [댓글에서 질문 가져오기] 를
+						<Link to={studioPath(`/sources/${sourceId}/questions`)}>질문 탭</Link>에서 [댓글에서 질문 가져오기] 를
 						누르면, 질문이 아닌 댓글이 여기 모입니다.
 					</>
 				) : (
 					<>
 						유튜브 댓글 {reactions.total}개 중 질문 꼴이 아닌 것입니다. 질문 {reactions.questions}개는{" "}
-						<Link to={`/studio/sources/${sourceId}/questions`}>질문 탭</Link>에 있습니다.
+						<Link to={studioPath(`/sources/${sourceId}/questions`)}>질문 탭</Link>에 있습니다.
 						{reactions.fetchedAt && ` 마지막으로 가져온 때 ${dateTime(reactions.fetchedAt)}.`}
 					</>
 				)}

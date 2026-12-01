@@ -6,6 +6,7 @@ import type { ShortsReport, ShortsReportQuestion } from "../types";
 import type { SourceView } from "../SourcePage";
 import { ReactionsSection, reactionsText } from "./ReactionsSection";
 import { guideAttr } from "../guides/targets";
+import { studioPath } from "../../shared/workspace";
 
 /**
  * 회차 리포트 — **이 설명회가 답하지 않은 것**.
@@ -319,7 +320,7 @@ function Section({
 								{sourceId !== undefined && (
 									<Link
 										className="sm-report__go"
-										to={`/studio/sources/${sourceId}/questions?cluster=${row.clusterId}`}
+										to={studioPath(`/sources/${sourceId}/questions?cluster=${row.clusterId}`)}
 									>
 										답하러 가기 →
 									</Link>

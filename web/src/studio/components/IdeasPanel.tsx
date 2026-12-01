@@ -4,6 +4,7 @@ import { time } from "../../shared/format";
 import type { ConceptKey, ShortsClip, ShortsConcept, ShortsIdea, ShortsIdeas, ShortsSegment } from "../types";
 import type { SourceView } from "../SourcePage";
 import { guideAttr } from "../guides/targets";
+import { studioPath } from "../../shared/workspace";
 
 /**
  * 새 클립 탭의 첫 번째 길 — AI 추천 클립(tease §5-11).
@@ -170,7 +171,7 @@ function IdeaCard({ idea, ideas, view }: { idea: ShortsIdea; ideas: ShortsIdeas;
 				{!segment ? (
 					<span className="sm-meta">구간이 바뀌어 만들 수 없습니다</span>
 				) : other ? (
-					<Link className="sm-card__link" to={`/studio/sources/${sourceId}/clips`}>
+					<Link className="sm-card__link" to={studioPath(`/sources/${sourceId}/clips`)}>
 						공개 탭에서 보기 →
 					</Link>
 				) : own ? (
@@ -194,7 +195,7 @@ function IdeaCard({ idea, ideas, view }: { idea: ShortsIdea; ideas: ShortsIdeas;
 								렌더하기
 							</button>
 						) : (
-							<Link className="sm-card__link" to={`/studio/sources/${sourceId}/clips`}>
+							<Link className="sm-card__link" to={studioPath(`/sources/${sourceId}/clips`)}>
 								공개 탭에 있음 →
 							</Link>
 						)}

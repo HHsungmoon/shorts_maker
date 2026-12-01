@@ -38,6 +38,7 @@ import type {
 	ShortsUtterance,
 } from "./types";
 import "./source.css";
+import { studioPath } from "../shared/workspace";
 
 // 🔴 빈 칸으로 시작한다. 예전엔 "한 문장으로 인용할 만한 핵심 논지" 가 **값**으로 채워져 있어서
 // 입력 안내처럼 보이는데 실제로는 그대로 기준으로 나갔다. 안내 문구는 입력칸의 placeholder 가 맡는다.
@@ -192,9 +193,9 @@ export function SourcePage() {
 	const [player, setPlayer] = useState<(MiniPlayer & { sourceId: number }) | null>(null);
 	// 지금 탭의 안내. 탭 조각 하나로 끝나는 주소만 탭이고, 그 밖에 안내가 있는 화면은 숏폼 편집 하나다.
 	const pathname = useLocation().pathname;
-	const tab = /^\/studio\/sources\/[^/]+\/clips\/[^/]+\/edit\/?$/.test(pathname)
+	const tab = /^\/studio\/w\/[^/]+\/sources\/[^/]+\/clips\/[^/]+\/edit\/?$/.test(pathname)
 		? "edit"
-		: (/^\/studio\/sources\/[^/]+\/([^/]+)\/?$/.exec(pathname)?.[1] ?? "");
+		: (/^\/studio\/w\/[^/]+\/sources\/[^/]+\/([^/]+)\/?$/.exec(pathname)?.[1] ?? "");
 	const tabGuide = TAB_GUIDES[tab] ?? NO_GUIDE;
 	const openGuide = useGuide(tabGuide);
 
@@ -368,7 +369,7 @@ export function SourcePage() {
 							이 영상을 찾을 수 없습니다. ({detail.error.message})
 						</p>
 						<p className="sm-meta" style={{ textAlign: "center" }}>
-							<Link to="/studio">영상 목록으로 돌아가기</Link>
+							<Link to={studioPath()}>영상 목록으로 돌아가기</Link>
 						</p>
 					</>
 				)}
@@ -394,7 +395,7 @@ export function SourcePage() {
 					{/* 주소를 손으로 고쳤을 때 탭만 있고 내용이 없는 화면을 만들지 않는다.
 					    🔴 여기서 상대경로를 쓰면 /sources/3/bogus/questions 로 가고 그 주소가 다시
 					    이 라우트에 걸려 무한 리다이렉트가 된다. */}
-					<Route path="*" element={<Navigate to={`/studio/sources/${sourceId}/questions`} replace />} />
+					<Route path="*" element={<Navigate to={studioPath(`/sources/${sourceId}/questions`)} replace />} />
 				</Routes>
 			</main>
 
@@ -416,7 +417,7 @@ function NotFound() {
 		<div className="page">
 			<p className="state">찾을 수 없습니다.</p>
 			<p className="sm-meta" style={{ textAlign: "center" }}>
-				<Link to="/studio">영상 목록으로 돌아가기</Link>
+				<Link to={studioPath()}>영상 목록으로 돌아가기</Link>
 			</p>
 		</div>
 	);

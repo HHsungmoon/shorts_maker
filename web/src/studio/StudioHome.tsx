@@ -14,6 +14,7 @@ import { time } from "../shared/format";
 import { useAsync } from "../shared/useAsync";
 import type { ShortsMediaList, ShortsSourceListItem, ShortsStatus, YoutubeState } from "./types";
 import "./home.css";
+import { studioPath } from "../shared/workspace";
 
 /**
  * 이 영상이 **어디까지 왔나** 한 줄.
@@ -66,7 +67,7 @@ function Card({ source, guide }: { source: ShortsSourceListItem; guide: boolean 
 	const { text, tone } = stage(source);
 	return (
 		<Link
-			to={`/studio/sources/${source.id}`}
+			to={studioPath(`/sources/${source.id}`)}
 			className="sm-home-card"
 			{...(guide ? guideAttr("source-card") : {})}
 		>
@@ -203,7 +204,7 @@ export function StudioHome() {
 							</span>
 						)}
 						{/* 관리자 기준은 모든 영상에 걸린다 — 영상 페이지가 아니라 여기서 들어간다. */}
-						<Link to="/studio/prompts" className="button button--small">
+						<Link to={studioPath("/prompts")} className="button button--small">
 							프롬프트
 						</Link>
 						<YoutubeConnect

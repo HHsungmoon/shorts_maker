@@ -8,6 +8,8 @@
 // 🔴 쿠키가 httpOnly 라 JS 는 로그인 여부를 볼 수 없다. 그래서 "만료됐는지"를 미리
 // 판단하지 않고, 401 이 오면 그때 로그인 화면으로 되돌린다(onUnauthorized).
 
+import { scoped } from "./workspace";
+
 export class ApiError extends Error {
 	readonly status: number;
 
@@ -30,7 +32,7 @@ export function onUnauthorized(handler: (() => void) | null): void {
  * 권한이 없어 거절당했을 때(403) 부를 곳.
  *
  * 🔴 401 과 뜻이 다르다. 401 은 "로그인하라" 고 403 은 "로그인은 됐는데 권한이 없다" 다.
- * 보기 전용으로 들어온 사람이 실행 버튼을 눌렀을 때 여기로 온다 — 화면마다 따로 처리하면
+ * viewer 나 둘러보기로 들어온 사람이 실행 버튼을 눌렀을 때 여기로 온다 — 화면마다 따로 처리하면
  * 반드시 빠뜨리는 곳이 생기므로 한 곳에서 알린다.
  */
 export function onForbidden(handler: ((message: string) => void) | null): void {
@@ -72,7 +74,8 @@ interface RequestOptions {
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
 	const { method = "GET", body, file } = options;
 
-	const response = await fetch(path, {
+	// 워크스페이스 안의 API 는 여기서 접두사가 붙는다(shared/workspace.ts) — 호출부는 `/api/sources` 로만 적는다.
+	const response = await fetch(scoped(path), {
 		method,
 		headers: file
 			? { "Content-Type": file.type || "application/octet-stream" }
@@ -91,7 +94,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 	const payload: unknown = await response.json().catch(() => null);
 
 	if (response.status === 403) {
-		const denied = messageFrom(payload, "이 동작은 관리자만 할 수 있습니다");
+		const denied = messageFrom(payload, "이 동작을 할 권한이 없습니다");
 		forbiddenHandler?.(denied);
 		throw new ApiError(403, denied);
 	}

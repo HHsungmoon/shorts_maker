@@ -23,6 +23,7 @@ import type {
 } from "../types";
 import "../clusters.css";
 import { guideAttr } from "../guides/targets";
+import { studioPath } from "../../shared/workspace";
 
 /**
  * 질문 한 줄 — 채팅에서 가져온 것은 언제 물었는지를, 댓글에서 가져온 것은 답글을 달았는지를 붙인다.
@@ -693,7 +694,7 @@ function ClusterClip({ clip, sourceId, busy, onDecline }: ClusterClipProps) {
 					    최종 판단은 사람이다. 이미 올린 것도 강조하지 않는다(다시 올릴 수는 있다). */}
 					<Link
 						className={`button button--small${ng || clip.uploaded ? "" : " sm-go"}`}
-						to={`/studio/sources/${sourceId}/clips`}
+						to={studioPath(`/sources/${sourceId}/clips`)}
 						title="공개 탭에서 제목 · 설명 · 공개 범위를 정해 유튜브에 올립니다"
 					>
 						{clip.uploaded ? "공개 탭에서 보기" : "공개 탭에서 올리기"}

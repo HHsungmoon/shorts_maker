@@ -9,6 +9,7 @@ import { YoutubeUploadLine, YoutubeUploadModal } from "./YoutubeUploadModal";
 import { PRIVACY_LABEL } from "../youtubePrivacy";
 import { guideAttr } from "../guides/targets";
 import "../clips.css";
+import { studioPath } from "../../shared/workspace";
 
 /** 유튜브에 실제로 올라간 마지막 업로드. 올리는 중 · 실패는 올라간 것이 아니라 건너뛴다(uploads 는 최신 먼저). */
 function lastUploaded(clip: ShortsClip): ShortsClipUpload | null {
@@ -85,8 +86,8 @@ export function PublishTab({ view }: { view: SourceView }) {
 			{clips.length === 0 && waiting.length === 0 && (
 				<p className="sm-shorts__empty">
 					아직 만든 클립이 없습니다.{" "}
-					<Link to={`/studio/sources/${data.source.id}/questions`}>질문</Link> 탭에서 시청자 질문에
-					답하거나, <Link to={`/studio/sources/${data.source.id}/make`}>새 클립</Link> 탭에서 기준을 적어
+					<Link to={studioPath(`/sources/${data.source.id}/questions`)}>질문</Link> 탭에서 시청자 질문에
+					답하거나, <Link to={studioPath(`/sources/${data.source.id}/make`)}>새 클립</Link> 탭에서 기준을 적어
 					직접 만드세요.
 				</p>
 			)}
@@ -113,7 +114,7 @@ export function PublishTab({ view }: { view: SourceView }) {
 								<li key={cluster.id}>
 									<Link
 										className="sm-short__waititem"
-										to={`/studio/sources/${data.source.id}/questions?cluster=${cluster.id}`}
+										to={studioPath(`/sources/${data.source.id}/questions?cluster=${cluster.id}`)}
 									>
 										<span className="sm-short__waitq" title={cluster.canonical_text}>
 											{cluster.canonical_text}
@@ -124,7 +125,7 @@ export function PublishTab({ view }: { view: SourceView }) {
 							))}
 						</ul>
 						{waiting.length > WAITING_SHOWN && (
-							<Link className="sm-short__waitmore" to={`/studio/sources/${data.source.id}/questions`}>
+							<Link className="sm-short__waitmore" to={studioPath(`/sources/${data.source.id}/questions`)}>
 								외 {waiting.length - WAITING_SHOWN}개 — 질문 탭에서 보기
 							</Link>
 						)}
@@ -255,7 +256,7 @@ function ShortCard({ clip, view }: { clip: ShortsClip; view: SourceView }) {
 							제목 고치기
 						</button>
 						{/* 숏폼 편집(tease §5-10) — 배지 · 카피 · 영상 칸 · 출처. 카드로 만든 클립은 이름에 표시한다. */}
-						<Link className="sm-short__tool" to={`/studio/sources/${view.sourceId}/clips/${clip.id}/edit`}>
+						<Link className="sm-short__tool" to={studioPath(`/sources/${view.sourceId}/clips/${clip.id}/edit`)}>
 							{clip.layout ? "카드 편집" : "숏폼 편집"}
 						</Link>
 					</div>

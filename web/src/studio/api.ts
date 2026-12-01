@@ -1,4 +1,5 @@
 import { request } from "../shared/client";
+import { scoped } from "../shared/workspace";
 import type {
 	ClipEditorState,
 	ConceptKey,
@@ -247,11 +248,11 @@ export function reviewClip(
 // **브라우저가 range 요청으로 스트리밍**한다 — 예전엔 전체를 받아야 재생이 시작됐다.
 export function clipUrl(clipId: number, version?: string | null): string {
 	// 🔴 다시 렌더해도 주소가 같다(clips/clipNNN.mp4 를 덮어쓴다). 브라우저가 옛 영상을 들고 있지 않게 렌더 시각을 붙인다.
-	return version ? `/api/clips/${clipId}/file?v=${encodeURIComponent(version)}` : `/api/clips/${clipId}/file`;
+	return scoped(version ? `/api/clips/${clipId}/file?v=${encodeURIComponent(version)}` : `/api/clips/${clipId}/file`);
 }
 
 export function segmentPreviewUrl(segmentId: number): string {
-	return `/api/segments/${segmentId}/preview`;
+	return scoped(`/api/segments/${segmentId}/preview`);
 }
 
 // ---------------------------------------------------------------- 시청자 질문 묶기
@@ -398,12 +399,12 @@ export function fetchYoutube(): Promise<YoutubeState> {
  * 돌려보낸다(StudioHome 이 그 안내를 띄운다). 새 창으로 열지 않는다 — 돌아온 창이 하나여야 헷갈리지 않는다.
  */
 export async function connectYoutube(): Promise<void> {
-	const { url } = await request<{ url: string }>("/api/youtube/connect", { method: "POST" });
+	const { url } = await request<{ url: string }>("/api/admin/youtube/connect", { method: "POST" });
 	window.location.assign(url);
 }
 
 export function disconnectYoutube(): Promise<{ disconnected: boolean; revoked: boolean }> {
-	return request<{ disconnected: boolean; revoked: boolean }>("/api/youtube", { method: "DELETE" });
+	return request<{ disconnected: boolean; revoked: boolean }>("/api/admin/youtube", { method: "DELETE" });
 }
 
 export function fetchYoutubeUploadForm(clipId: number): Promise<YoutubeUploadForm> {

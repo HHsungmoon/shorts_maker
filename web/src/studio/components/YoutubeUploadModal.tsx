@@ -5,6 +5,7 @@ import { Modal } from "../../shared/Modal";
 import { useAsync } from "../../shared/useAsync";
 import type { ShortsClip, ShortsClipUpload, YoutubePrivacy, YoutubeUploadDraft, YoutubeUploadForm } from "../types";
 import { PRIVACY_LABEL } from "../youtubePrivacy";
+import { studioPath } from "../../shared/workspace";
 
 // 유튜브가 받는 한도(videos.insert). 🔴 넘으면 **잘라 보내지 않고** 사람이 고치게 둔다 — 개발자 정책
 // III.C.3 은 사람이 쓴 값을 바꿔 보내는 것을 막는다. 서버(upload.check_metadata)도 같은 선에서 거절한다.
@@ -100,7 +101,7 @@ function UploadForm({
 					</>
 				) : (
 					<>
-						채널이 연결되지 않았습니다 — <Link to="/studio">홈</Link> 오른쪽 위 [유튜브 연결] 에서 먼저
+						채널이 연결되지 않았습니다 — <Link to={studioPath()}>홈</Link> 오른쪽 위 [유튜브 연결] 에서 먼저
 						연결하세요.
 					</>
 				)}

@@ -5,6 +5,7 @@ import { guideAttr } from "../guides/targets";
 import { time } from "../../shared/format";
 import type { ShortsSourceDetail } from "../types";
 import "../shell.css";
+import { studioPath } from "../../shared/workspace";
 
 /** 미니 플레이어가 지금 어디서부터 틀고 있나. null 이면 닫혀 있다. */
 export interface MiniPlayer {
@@ -62,7 +63,7 @@ export function SourceBar({
 
 				<div className="sm-bar__row">
 					{/* 링크로 열린 화면에는 브라우저 뒤로가기에 돌아갈 데가 없다. */}
-					<Link to="/studio" className="sm-bar__back" aria-label="영상 목록으로" title="영상 목록">
+					<Link to={studioPath()} className="sm-bar__back" aria-label="영상 목록으로" title="영상 목록">
 						<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
 							<path d="M15 18l-6-6 6-6" />
 						</svg>
@@ -85,31 +86,31 @@ export function SourceBar({
 			{/* 🔴 순서가 곧 일하는 순서다 — 질문을 보고, 영상을 준비하고, 새로 뽑고, 내보낸다(2026-09-14).
 			    공개 탭의 주소는 예전 클립 탭의 `clips` 를 그대로 쓴다 — 옛 링크가 같은 내용을 연다. */}
 			<nav className="sm-bar__tabs" aria-label="영상 작업" {...guideAttr("source-tabs")}>
-				<NavLink to={`/studio/sources/${sourceId}/questions`} className={tabClass}>
+				<NavLink to={studioPath(`/sources/${sourceId}/questions`)} className={tabClass}>
 					질문
 					{openCount > 0 && <span className="sm-bar__badge">{openCount}</span>}
 				</NavLink>
-				<NavLink to={`/studio/sources/${sourceId}/prepare`} className={tabClass}>
+				<NavLink to={studioPath(`/sources/${sourceId}/prepare`)} className={tabClass}>
 					영상 준비
 					{/* 준비가 안 끝나면 질문에 답할 수 없다. 고장이 아니라 아직 안 한 일이라 알림 색이다. */}
 					{data && !prepDone && <span className="sm-bar__need">준비 필요</span>}
 				</NavLink>
-				<NavLink to={`/studio/sources/${sourceId}/make`} className={tabClass}>
+				<NavLink to={studioPath(`/sources/${sourceId}/make`)} className={tabClass}>
 					새 클립
 				</NavLink>
-				<NavLink to={`/studio/sources/${sourceId}/clips`} className={tabClass}>
+				<NavLink to={studioPath(`/sources/${sourceId}/clips`)} className={tabClass}>
 					공개
 				</NavLink>
 				{/* 유튜브에 올린 숏폼의 성과(tease §7-6). 올리는 곳(공개) 바로 뒤가 그 결과를 보는 자리다. */}
-				<NavLink to={`/studio/sources/${sourceId}/youtube`} className={tabClass}>
+				<NavLink to={studioPath(`/sources/${sourceId}/youtube`)} className={tabClass}>
 					유튜브 성과
 				</NavLink>
 				{/* 🔴 리포트는 **가져가는 것**이고 기록은 내부용이다. 앞에 둔다. */}
-				<NavLink to={`/studio/sources/${sourceId}/report`} className={tabClass}>
+				<NavLink to={studioPath(`/sources/${sourceId}/report`)} className={tabClass}>
 					리포트
 					{missingCount > 0 && <span className="sm-bar__badge">{missingCount}</span>}
 				</NavLink>
-				<NavLink to={`/studio/sources/${sourceId}/log`} className={tabClass}>
+				<NavLink to={studioPath(`/sources/${sourceId}/log`)} className={tabClass}>
 					기록
 				</NavLink>
 

@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import { ClusterPanel } from "./ClusterPanel";
 import type { SourceView } from "../SourcePage";
+import { studioPath } from "../../shared/workspace";
 
 /**
  * 질문이 첫 탭인 건 제품 정의 그대로다(tease §3) — 시청자가 묻고, 크리에이터가 묶고,
@@ -16,7 +17,7 @@ export function QuestionsTab({ view }: { view: SourceView }) {
 			{data && !prepDone && (
 				<p className="sm-meta sm-hint">
 					영상 준비가 끝나야 질문에 답할 수 있습니다 —{" "}
-					<Link to={`/studio/sources/${data.source.id}/prepare`}>영상 준비</Link> 탭에서 마저 진행하세요.
+					<Link to={studioPath(`/sources/${data.source.id}/prepare`)}>영상 준비</Link> 탭에서 마저 진행하세요.
 				</p>
 			)}
 

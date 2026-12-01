@@ -9,6 +9,7 @@ import { Modal } from "../../shared/Modal";
 import { time } from "../../shared/format";
 import type { ConceptKey } from "../types";
 import type { RankedEntry, SourceView } from "../SourcePage";
+import { studioPath } from "../../shared/workspace";
 
 // 결과를 처음에 몇 개 보여줄까. 구간이 66개면 결과도 그만큼이라 전부 그리면 화면이 그것만으로 찬다.
 // 3열 격자의 세 줄이다.
@@ -89,7 +90,7 @@ export function NewClipTab({ view }: { view: SourceView }) {
 				<h2 className="sm-make__title">어떤 클립을 뽑을까요?</h2>
 				<p className="sm-make__lead">
 					시청자 질문과 별개로 관리자가 직접 만드는 숏폼입니다. 만든 클립은{" "}
-					<Link to={`/studio/sources/${sourceId}/clips`}>공개</Link> 탭에 쌓입니다.
+					<Link to={studioPath(`/sources/${sourceId}/clips`)}>공개</Link> 탭에 쌓입니다.
 				</p>
 			</div>
 
@@ -97,7 +98,7 @@ export function NewClipTab({ view }: { view: SourceView }) {
 			{!prepDone && (
 				<p className="sm-make__need">
 					영상 준비가 끝나야 클립을 만들 수 있습니다 —{" "}
-					<Link to={`/studio/sources/${sourceId}/prepare`}>영상 준비</Link> 탭에서 마저 진행하세요.
+					<Link to={studioPath(`/sources/${sourceId}/prepare`)}>영상 준비</Link> 탭에서 마저 진행하세요.
 				</p>
 			)}
 
@@ -429,7 +430,7 @@ function ResultCard({
 				)}
 				{/* 만든 클립은 공개 탭에 있다. 이름만 적어 두면 어디 가서 봐야 하는지 모른다. */}
 				{clip?.rendered && (
-					<Link className="sm-card__link" to={`/studio/sources/${sourceId}/clips`}>
+					<Link className="sm-card__link" to={studioPath(`/sources/${sourceId}/clips`)}>
 						공개 탭에 있음 →
 					</Link>
 				)}
