@@ -1,22 +1,31 @@
 """프로세스 전역 상태와 FastAPI 의존성 — 라우터들이 공유하는 것.
 
-`server.py`(앱 조립 · 공개 라우트) 와 `studio.py`(인증 필요한 `/api/**`) 가 둘 다 설정과
+`server.py`(앱 조립 · 공개 라우트) 와 라우터들(`account.py` · `studio.py` · `workspace_admin.py`)이 설정과
 잡 큐, 인증 의존성을 쓴다. 한쪽 모듈에 두면 다른 쪽이 그 모듈을 import 해야 하고, 앱을
-조립하는 `server.py` 는 라우터 모듈을 import 하므로 순환이 된다. 그래서 셋을 여기로 뺐다.
+조립하는 `server.py` 는 라우터 모듈을 import 하므로 순환이 된다. 그래서 여기로 뺐다.
 
 🔴 `cfg` 는 **호출 시점에** 읽어야 한다(`deps.cfg`). `from .deps import cfg` 로 값을 복사해
 가면 테스트가 `deps.cfg` 를 갈아끼워도 그 모듈에는 반영되지 않는다 — test_api_auth.py 가
 그 방식으로 앱을 테스트한다.
+
+🔴 인증 의존성은 셋이고 전부 **라우터 레벨**로 건다(2026-11-30, update_plan D19) — 엔드포인트마다 적지 않는다:
+
+  `require_user`    계정 라우터(`/api/me/**`). 로그인했는가
+  `require_member`  워크스페이스 라우터(`/api/w/{workspace_id}/**`). 그 워크스페이스의 멤버인가
+  `require_owner`   관리 라우터(`…/admin/**`). owner 인가 — `require_member` 뒤에 한 번 더 붙는다
 """
 
-import hmac
+import uuid
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import psycopg
-from fastapi import Header, HTTPException, Request
+from fastapi import HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
-from .. import config, jobs
+from .. import accounts, config, jobs
+from ..accounts import sessions, workspaces
 from . import auth
 from ..db import store
 
@@ -38,61 +47,135 @@ queue = jobs.JobQueue()
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
-def require_auth(request: Request, x_shorts_token: str | None = Header(default=None)) -> None:
-    """세션 쿠키 **또는** X-Shorts-Token 중 하나면 통과한다. 역할에 따라 행동을 막는다.
+@dataclass(frozen=True)
+class Principal:
+    """이 요청을 보낸 사람. 인증 의존성이 `request.state.principal` 에 둔다.
 
-    쿠키는 브라우저용, 토큰은 CLI·스크립트 같은 기계 클라이언트용이다. 둘 다 설정돼
-    있지 않으면 인증하지 않는다 — 루프백 전용 로컬 개발 모드이고, 그 상태로 외부에
-    열리는 것은 server.check_binding 이 막는다.
-
-    🔴 역할이 둘이다(2026-09-16). `admin` 은 전부, `readonly` 는 **읽기만** 한다. 읽기와 행동은
-    `SAFE_METHODS` 로 가른다. 보기 전용이 행동을 부르면 401 이 아니라 **403** 이다 — 로그인은
-    돼 있으니 다시 로그인하라고 하면 안 된다.
-
-    엔드포인트마다 `Depends` 를 붙이지 않는다. `studio.router` 가 **라우터 레벨**로
-    걸어서, 거기 등록되는 모든 라우트가 자동으로 이 검사를 거친다(update_plan D6).
+    `workspace_id` · `role` 은 워크스페이스 라우터 안에서만 채워진다. 계정 라우터에서는 둘 다 None 이다 —
+    그 요청은 어느 워크스페이스의 일도 아니다.
     """
-    if not cfg.admin_password and not cfg.api_token:
-        # 로컬 개발 모드. 🔴 보기 전용 비밀번호만 넣는 것으로는 인증이 켜지지 않는다 —
-        # 그 조합은 "관리자 비밀번호 없이 공개" 와 같고, check_binding 이 애초에 기동을 막는다.
-        request.state.role = auth.ADMIN
-        return
-    if cfg.api_token and x_shorts_token and hmac.compare_digest(x_shorts_token, cfg.api_token):
-        # 기계 클라이언트(CLI·배포 스크립트)는 전권이다. 사람이 브라우저로 쓰는 길이 아니다.
-        request.state.role = auth.ADMIN
-        return
-    role = auth.role_of(
-        cfg.admin_password, cfg.readonly_password, request.cookies.get(auth.COOKIE_NAME)
-    )
-    if role is None:
-        raise HTTPException(status_code=401, detail="로그인이 필요합니다")
-    if role != auth.ADMIN and request.method.upper() not in SAFE_METHODS:
-        raise HTTPException(
-            status_code=403, detail="보기 전용으로 로그인했습니다. 이 동작은 관리자만 할 수 있습니다."
+
+    user_id: str
+    session_id: str
+    name: str
+    email: str | None
+    guest: bool
+    workspace_id: str | None = None
+    role: str | None = None
+
+
+def _identify(request: Request, workspace_id: str | None) -> Principal:
+    """쿠키에서 사람을, 주소에서 워크스페이스를 읽어 확인한다. DB 를 읽으므로 스레드풀에서 돈다.
+
+    거절하는 순서가 곧 규칙이다:
+      401  세션이 없다 · 끝났다 · 계정이 정지됐다
+      403  둘러보기 계정이 읽기 밖의 메서드를 불렀다 — 어느 라우터에서든
+      404  이 워크스페이스의 멤버가 아니다 — 🔴 403 이 아니다. 403 은 "그런 워크스페이스가 있다" 를 알려 준다
+      403  viewer 가 읽기 밖의 메서드를 불렀다 — 로그인은 돼 있으니 401(다시 로그인하라)이면 안 된다
+    """
+    if workspace_id is not None:
+        try:
+            workspace_id = str(uuid.UUID(workspace_id))
+        except ValueError:
+            # 꼴이 틀린 id 도 "없는 워크스페이스" 다. 422 로 답하면 꼴이 맞는 id 와 응답이 갈린다. 🔴 로그인하지 않은
+            # 사람에게는 이것도 401 이어야 한다 — 그래서 여기서 바로 던지지 않고 세션을 먼저 본다.
+            workspace_id = ""
+    with connect() as conn:
+        found = sessions.find(
+            conn, request.cookies.get(auth.COOKIE_NAME), workspace_id or None, cfg.session_ttl_hours
         )
-    request.state.role = role
+    if found is None:
+        raise HTTPException(status_code=401, detail="로그인이 필요합니다")
+    acting = request.method.upper() not in SAFE_METHODS
+    if found["guest"] and acting:
+        raise HTTPException(status_code=403, detail="둘러보기에서는 보기만 할 수 있습니다. 직접 해 보려면 가입해 주세요.")
+    if workspace_id is None:
+        found["role"] = None
+    else:
+        if found["role"] is None:
+            raise HTTPException(status_code=404, detail="not found")
+        if acting and found["role"] not in workspaces.ACTING:
+            raise HTTPException(
+                status_code=403, detail="보기 권한으로 들어와 있습니다. 이 동작은 편집 권한이 있어야 할 수 있습니다."
+            )
+    return Principal(
+        user_id=found["user_id"], session_id=found["session_id"], name=found["name"], email=found["email"],
+        guest=found["guest"], workspace_id=workspace_id, role=found["role"],
+    )
 
 
-def current_role(request: Request) -> str:
-    """이 요청의 역할. `require_auth` 를 통과한 뒤에만 뜻이 있다."""
-    return getattr(request.state, "role", auth.ADMIN)
+def _enter(request: Request, who: Principal) -> None:
+    """이 요청의 사람과 워크스페이스를 컨텍스트 변수에 둔다. 그 뒤에 빌리는 연결이 전부 이 값을 갖는다(db/store.py).
+    잡을 띄우면 `jobs.JobQueue.submit` 이 컨텍스트를 복사해 워커 스레드로 넘긴다."""
+    request.state.principal = who
+    store.set_user(who.user_id)
+    store.set_workspace(who.workspace_id)
 
 
-async def use_workspace() -> None:
-    """이 요청이 어느 워크스페이스의 일인지 정한다. `studio.router` 가 라우터 레벨로 건다.
+# 🔴 아래 둘은 **비동기**여야 한다. FastAPI 는 동기 의존성을 스레드풀에서 돌려서 거기서 넣은 컨텍스트 변수가 엔드포인트에
+# 안 보인다(0.141.1 에서 확인). 비동기 의존성은 요청의 컨텍스트에서 돌고, 동기 엔드포인트는 그 컨텍스트를 복사해
+# 스레드풀로 간다. DB 조회는 이벤트 루프를 막으면 안 되므로 그 부분만 스레드풀로 보낸다 — 예외(HTTPException)는
+# 그대로 건너온다.
 
-    🔴 2단계(2026-11-30, update_plan D18)의 임시 장치: 로그인이 아직 옛 비밀번호라 모든 요청이 **기본
-    워크스페이스**로 들어간다. 3단계에서 주소의 `/api/w/{workspace_id}` 와 소속 검사가 이 자리를 맡는다.
+async def require_user(request: Request) -> None:
+    """로그인했는가. 계정 라우터(`http/account.py`)가 라우터 레벨로 건다."""
+    _enter(request, await run_in_threadpool(_identify, request, None))
 
-    🔴 **비동기**여야 한다. FastAPI 는 동기 의존성을 스레드풀에서 돌려서 거기서 넣은 컨텍스트 변수가 엔드포인트에
-    안 보인다(0.141.1 에서 확인). 비동기 의존성은 요청의 컨텍스트에서 돌고, 동기 엔드포인트는 그 컨텍스트를
-    복사해 스레드풀로 간다. 첫 호출만 DB 를 읽고 그 뒤는 기억한 값이다(`store.home_workspace`).
+
+async def require_member(request: Request, workspace_id: str) -> None:
+    """주소의 워크스페이스에 속하는가. 워크스페이스 라우터(`http/studio.py`)가 라우터 레벨로 건다.
+
+    `workspace_id` 는 라우터 접두사(`/api/w/{workspace_id}`)의 경로 변수다. 엔드포인트 함수들은 이 값을 받지 않는다 —
+    연결에 이미 들어 있고(행 수준 보안), SQL 에 적을 일이 없다.
     """
-    store.set_workspace(store.home_workspace(cfg.database_url))
+    _enter(request, await run_in_threadpool(_identify, request, workspace_id))
+
+
+async def require_owner(request: Request) -> None:
+    """owner 인가. 관리 라우터(`http/workspace_admin.py`)가 라우터 레벨로 건다 — `require_member` 다음에 돈다
+    (하위 라우터의 의존성은 부모 것 뒤에 붙는다). 그래서 비멤버는 여기 오기 전에 404 로 끝난다.
+
+    🔴 읽기(GET)도 막는다. 멤버 목록에는 이메일이 들어 있다.
+    """
+    if principal(request).role != workspaces.OWNER:
+        raise HTTPException(status_code=403, detail="이 워크스페이스의 owner 만 할 수 있습니다")
+
+
+def principal(request: Request) -> Principal:
+    """이 요청을 보낸 사람. 인증 의존성을 통과한 뒤에만 있다 — 없으면 라우터에 의존성을 빠뜨린 것이다."""
+    return request.state.principal
+
+
+def can_act(request: Request) -> bool:
+    """행동할 수 있는 역할인가(owner · editor). 🔴 **GET 인데 행동인 자리**만 부른다 — 나머지는 메서드 규칙이
+    이미 갈랐다(`_identify`). 둘러보기 계정은 viewer 로만 들어오므로 여기서도 거짓이다."""
+    return principal(request).role in workspaces.ACTING
+
+
+def scoped(path: str) -> str:
+    """응답에 싣는 API 주소 — 이 요청의 워크스페이스 접두사를 붙인다(`/clips/3/source` → `/api/w/<id>/clips/3/source`).
+
+    화면은 이 값을 그대로 `<img src>` · `<video src>` 에 넣는다. 접두사를 화면이 붙이게 하면 붙이는 곳과 안 붙이는
+    곳이 갈린다 — 서버가 준 주소는 그대로 쓰는 주소여야 한다. 워크스페이스 라우터 안에서만 부른다.
+    """
+    return f"/api/w/{store.current_workspace()}{path}"
+
+
+def account_error(exc: accounts.AccountError) -> HTTPException:
+    """계정 쪽의 거절을 HTTP 로 옮긴다. 메시지는 사람이 읽으라고 쓴 문장이라 그대로 싣는다."""
+    if isinstance(exc, accounts.Missing):
+        status = 404
+    elif isinstance(exc, accounts.Conflict):
+        status = 409
+    elif isinstance(exc, accounts.Refused):
+        status = 403
+    else:
+        status = 400
+    return HTTPException(status_code=status, detail=str(exc))
 
 
 def client_ip(request: Request) -> str:
-    """방문자 IP. 로그인 실패 잠금이 이 값으로 센다(`server.login`).
+    """방문자 IP. 로그인 실패 잠금과 가입 · 둘러보기 제한이 이 값으로 센다(`server.py`).
 
     🔴 앞단이 **덮어쓰는** 헤더 하나만 믿는다(`SHORTS_CLIENT_IP_HEADER`).
     nginx 뒤면 `X-Real-IP`(`proxy_set_header X-Real-IP $remote_addr`), Cloudflare Tunnel 뒤면
@@ -136,11 +219,15 @@ def submit(kind: str, target: str, fn) -> dict:
     보낸 것처럼 읽히고, 503 이면 서버가 고장난 것처럼 읽힌다.
     """
     try:
-        return queue.submit(kind, target, fn).as_dict()
+        # 잡에 워크스페이스를 적어 둔다 — 잡 조회(`/jobs/{id}` · `/jobs`)가 자기 워크스페이스의 것만 내준다.
+        # 잡 **안의** 연결이 그 워크스페이스로 도는 것은 이 값과 무관하다(컨텍스트 복사가 한다 — jobs.py).
+        return queue.submit(kind, target, fn, workspace_id=store.current_workspace()).as_dict()
     except jobs.Busy as busy:
         running = busy.running
         started = datetime.fromisoformat(running.created_at)
         seconds = max(0, int((datetime.now(timezone.utc) - started).total_seconds()))
+        # TODO(5단계 · 결정 13): 다른 워크스페이스의 잡이면 종류와 대상을 가린다("서버가 다른 팀의 작업을 처리 중").
+        # 지금은 그대로 적는다 — 5단계가 끝날 때까지 가입 코드를 나눠 주지 않으므로 남의 팀이 없다.
         raise HTTPException(
             status_code=409,
             detail=(

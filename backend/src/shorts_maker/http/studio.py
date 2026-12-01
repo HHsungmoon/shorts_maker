@@ -1,16 +1,19 @@
-"""스튜디오 API — 크리에이터(운영자)가 쓰는 `/api/**` 전부. **인증 필요.**
+"""워크스페이스 API — `/api/w/{workspace_id}/**`. 크리에이터가 영상으로 하는 일 전부. **그 워크스페이스의 멤버만.**
 
-🔴 인증은 라우터 레벨로 걸려 있다(`router.dependencies`). 여기 `@router.get/post` 로 등록하는
-라우트는 무엇이든 `require_auth` 를 거친다 — 엔드포인트마다 `Depends` 를 반복하지 않고,
-그래서 빠뜨릴 수도 없다. `tests/test_api_auth.py` 가 이 라우터의 모든 라우트를 순회하며
-무인증 401 을 확인한다.
+🔴 조건은 라우터 레벨로 걸려 있다(`router.dependencies` — `deps.require_member`). 여기 `@router.get/post` 로 등록하는
+라우트는 무엇이든 그 검사를 거친다 — 엔드포인트마다 `Depends` 를 반복하지 않고, 그래서 빠뜨릴 수도 없다:
+로그인(401) · 멤버(아니면 404) · viewer 는 읽기 메서드만(403). `tests/http/test_api_auth.py` 가 이 라우터의 모든
+라우트를 순회하며 확인한다.
 
-한 주제가 길어지면 하위 라우터로 가른다(`http/youtube.py`). 하위 라우터는 이 라우터에 붙어서 같은
-인증을 받는다 — 아래 `router.include_router` 주석.
+🔴 엔드포인트 함수는 `workspace_id` 를 **받지 않는다.** 검사를 통과하면 그 뒤에 빌리는 연결이 전부 그 워크스페이스의
+것이고(db/store.py), 행 수준 보안이 남의 행을 걸러 낸다 — 그래서 SQL 은 워크스페이스를 모르는 채로 그대로다.
+남의 워크스페이스의 id(영상 · 클립 …)는 없는 id 와 같은 응답을 받는다.
 
-🔴 `/api/**` 라우터는 이것 하나다. 시청자용 공개 라우터(`/api/watch/**`)와 우리 페이지 발행 · 좋아요 ·
-퍼널은 2026-11-30 에 걷어냈다(update_plan D17) — 숏폼은 유튜브 업로드로 나가고(`http/youtube.py`)
-인증 없는 데이터 경로는 0개다.
+한 주제가 길어지면 하위 라우터로 가른다(`http/youtube.py` · `http/layouts.py` · `http/workspace_admin.py`). 하위 라우터는
+이 라우터에 붙어서 같은 검사를 받는다 — 아래 `router.include_router` 주석.
+
+🔴 `/api/**` 라우터는 이것과 계정 라우터(`http/account.py`) 둘이다(관리 라우터는 이것의 하위다). 시청자용 공개 라우터
+(`/api/watch/**`)는 2026-11-30 에 걷어냈다(update_plan D17) — 인증 없는 데이터 경로는 0개다.
 
 `deps.cfg` 는 **속성으로** 읽는다(`deps.cfg.xxx`). 값을 import 해 오면 테스트의 교체가
 반영되지 않는다(deps.py 주석).
@@ -27,22 +30,23 @@ from pydantic import BaseModel, Field
 from .. import pricing, standards
 from ..adapters import ytdlp, ffmpeg
 from ..answers import answer, clusters, livechat, reactions, report
-from . import auth, deps, layouts, prompt_catalog, youtube
+from . import deps, layouts, prompt_catalog, workspace_admin, youtube
 from ..pipeline import (
     captions, concepts, cutting, ideas, ingest, media, orchestrate, overview, ranking, render, segmentation, stt,
     transcript_diff, transcripts, upload,
 )
 from ..db import store
-from .deps import connect, require_auth, rows, submit, use_workspace
+from .deps import connect, require_member, rows, submit
 
-# 🔴 의존성이 둘이다. 인증 다음에 워크스페이스 — 그 순서로 돈다. 워크스페이스가 빠진 라우트는 연결이 0행만 보므로
-# (db/store.py) 빠뜨려도 새지는 않지만, 여기 라우터 레벨에 두어 빠뜨릴 수 없게 한다.
-router = APIRouter(prefix="/api", dependencies=[Depends(require_auth), Depends(use_workspace)])
+# 🔴 `{workspace_id}` 가 접두사에 있다(결정 8 — 주소가 워크스페이스를 싣는다). `require_member` 가 그 값을 읽어
+# 로그인 · 소속 · 역할을 한 번에 보고, 이 요청의 연결을 그 워크스페이스로 묶는다(deps.py).
+router = APIRouter(prefix="/api/w/{workspace_id}", dependencies=[Depends(require_member)])
 
-# 🔴 하위 라우터는 **이 라우터에** 붙인다. 붙이는 순간 `/api` 접두사와 `require_auth` 가 그 라우트들에
-# 복사돼 들어온다 — 앱(server.py)에 따로 붙이면 둘 다 빠진다. 하위 라우터 쪽에는 접두사·인증을 적지 않는다.
-router.include_router(youtube.router)  # 채널 연결 · Shorts 업로드(tease §7-5)
+# 🔴 하위 라우터는 **이 라우터에** 붙인다. 붙이는 순간 접두사와 `require_member` 가 그 라우트들에
+# 함께 붙는다 — 앱(server.py)에 따로 붙이면 둘 다 빠진다. 하위 라우터 쪽에는 접두사·인증을 적지 않는다.
+router.include_router(youtube.router)  # 연결 상태 · Shorts 업로드 · 댓글 · 성과(tease §7-5)
 router.include_router(layouts.router)  # 숏폼 편집 — 템플릿 · 시리즈 · 클립 편집 명세(tease §5-10)
+router.include_router(workspace_admin.router)  # owner 전용(`/admin/**`) — 멤버 · 초대 · 이름 · 채널 연결과 해제
 
 
 # ---------------------------------------------------------------- 조회
@@ -51,6 +55,8 @@ router.include_router(layouts.router)  # 숏폼 편집 — 템플릿 · 시리�
 def status() -> dict:
     with connect() as conn:
         version = store.applied_version(conn)
+    # TODO(5단계 · 결정 13): 다른 워크스페이스의 잡이면 내용(종류 · 대상)을 가린다. 워커가 서버에 하나라 "지금
+    # 무엇인가 돌고 있다" 는 모든 워크스페이스가 알아야 하지만(버튼을 미리 잠근다) 무엇인지는 그 팀의 것이다.
     active = deps.queue.active()
     return {
         "ok": True,
@@ -969,15 +975,17 @@ def get_stage_call_body(call_id: int) -> dict:
 
 @router.get("/jobs/{job_id}")
 def get_job(job_id: str) -> dict:
+    """잡 하나. 🔴 잡은 DB 가 아니라 메모리에 있어 행 수준 보안이 가르지 못한다 — 여기서 손으로 가른다.
+    남의 워크스페이스가 띄운 잡은 없는 잡과 같은 404 다(결과에 그 팀의 데이터가 들어 있다)."""
     job = deps.queue.get(job_id)
-    if job is None:
+    if job is None or job.workspace_id != store.current_workspace():
         raise HTTPException(404, "job not found")
     return job.as_dict()
 
 
 @router.get("/jobs")
 def list_jobs() -> list[dict]:
-    return [j.as_dict() for j in deps.queue.recent()]
+    return [j.as_dict() for j in deps.queue.recent(workspace_id=store.current_workspace())]
 
 
 # ---------------------------------------------------------------- 결과물
@@ -1021,9 +1029,9 @@ def get_segment_preview(segment_id: int, request: Request) -> Any:
     if not out.is_file():
         # 🔴 **미리보기를 만드는 건 행동이다.** ffmpeg 가 2vCPU 를 쓴다. 메서드가 GET 이라
         # 역할 검사(deps.SAFE_METHODS)를 그냥 통과하므로 여기서 한 번 더 막는다.
-        # 이미 만들어 둔 것은 보기 전용도 본다 — 구경을 막으려는 게 아니라 부하를 막는 것이다.
-        if deps.current_role(request) != auth.ADMIN:
-            raise HTTPException(403, "보기 전용에서는 미리보기를 새로 만들 수 없습니다")
+        # 이미 만들어 둔 것은 viewer 도 본다 — 구경을 막으려는 게 아니라 부하를 막는 것이다.
+        if not deps.can_act(request):
+            raise HTTPException(403, "보기 권한에서는 미리보기를 새로 만들 수 없습니다")
         started = time.monotonic()
         error: str | None = None
         try:

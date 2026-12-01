@@ -27,6 +27,9 @@ class Job:
     error: str | None = None
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     finished_at: str | None = None
+    # 어느 워크스페이스가 띄웠나(2026-11-30). 응답에는 싣지 않는다 — 잡 조회가 남의 잡을 걸러 내는 데만 쓴다.
+    # CLI 는 큐를 거치지 않으므로 None 은 "워크스페이스 없이 띄운 잡"(테스트)뿐이다.
+    workspace_id: str | None = None
 
     def as_dict(self) -> dict:
         return {
@@ -55,7 +58,9 @@ class JobQueue:
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
 
-    def submit(self, kind: str, target: str, fn: Callable[[], Any], exclusive: bool = True) -> Job:
+    def submit(
+        self, kind: str, target: str, fn: Callable[[], Any], exclusive: bool = True, workspace_id: str | None = None,
+    ) -> Job:
         """잡을 띄운다. 이미 도는 잡이 있으면 `Busy` 다(2026-09-16).
 
         🔴 예전에는 무조건 받아 큐에 쌓았다. 워커가 하나뿐이라 안전하기는 했지만, 여러 명이
@@ -66,7 +71,7 @@ class JobQueue:
         🔴 검사와 등록이 **같은 락 안**이어야 한다. 밖에서 `active()` 로 보고 나서 넣으면 동시에
         누른 둘이 둘 다 통과한다 — 이 함수가 존재하는 이유가 바로 그 경합이다.
         """
-        job = Job(id=uuid.uuid4().hex[:12], kind=kind, target=target)
+        job = Job(id=uuid.uuid4().hex[:12], kind=kind, target=target, workspace_id=workspace_id)
         with self._lock:
             if exclusive:
                 running = self._active_locked()
@@ -107,9 +112,11 @@ class JobQueue:
         with self._lock:
             return self._jobs.get(job_id)
 
-    def recent(self, limit: int = 20) -> list[Job]:
+    def recent(self, limit: int = 20, workspace_id: str | None = None) -> list[Job]:
+        """최근 잡. `workspace_id` 를 주면 그 워크스페이스가 띄운 것만이다 — 화면의 잡 목록은 늘 그렇게 부른다."""
         with self._lock:
-            return sorted(self._jobs.values(), key=lambda j: j.created_at, reverse=True)[:limit]
+            jobs = [j for j in self._jobs.values() if workspace_id is None or j.workspace_id == workspace_id]
+            return sorted(jobs, key=lambda j: j.created_at, reverse=True)[:limit]
 
     def active(self) -> Job | None:
         with self._lock:

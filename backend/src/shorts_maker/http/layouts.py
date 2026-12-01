@@ -1,13 +1,13 @@
 """숏폼 편집 API — 템플릿 · 시리즈 · 클립 편집 명세 · 글자 층 미리보기(tease §5-10). **인증 필요.**
 
-🔴 이 라우터는 **스튜디오 라우터의 하위 라우터**다(`studio.py` 의 `router.include_router(layouts.router)`).
-접두사 `/api` 와 `require_auth` 는 거기서 붙는다 — 여기에는 적지 않고, 앱에 직접 붙이지도 않는다.
+🔴 이 라우터는 **워크스페이스 라우터의 하위 라우터**다(`studio.py` 의 `router.include_router(layouts.router)`).
+접두사 `/api/w/{workspace_id}` 와 `require_member` 는 거기서 붙는다 — 여기에는 적지 않고, 앱에 직접 붙이지도 않는다.
 
 도메인 로직은 없다. 템플릿 검증 · 배치는 `pipeline/templates.py`, 명세 검증 · 기본값은 `pipeline/layout.py`,
 글자 층은 `pipeline/card.py`, 명세를 템플릿 · 시리즈와 묶어 푸는 것은 `render.resolve` 가 한다 — 렌더와 이 화면이
 **같은 길**로 풀어야 미리보기와 결과가 어긋나지 않는다.
 
-보기 전용(readonly):
+viewer(보기 권한 · 둘러보기 계정):
 - 읽기(GET)는 된다. 편집 화면을 열고, 이미 그려 둔 글자 층과 원본을 본다.
 - 🔴 미리보기를 **새로** 그리는 것은 ffmpeg 를 돌리는 행동이라 POST 다 — 메서드로 403 이 난다(deps.SAFE_METHODS).
   GET 으로 두고 그 자리에서 막는 구간 미리보기와 달리, 그려 둔 PNG 는 `GET /cards/{name}` 으로 따로 읽는다.
@@ -86,7 +86,7 @@ def _series_rows(conn: psycopg.Connection) -> list[dict]:
     for row in rows(conn, "select id, name, template_id, badge_path from series order by id"):
         # 🔴 경로는 싣지 않는다 — 화면은 있나 없나와 읽을 주소만 알면 된다. 주소에 파일 이름을 붙여 바뀌면 새로 읽게 한다.
         path = row.pop("badge_path")
-        row["badgeUrl"] = f"/api/series/{row['id']}/badge?v={path.rsplit('/', 1)[-1]}" if path else None
+        row["badgeUrl"] = deps.scoped(f"/series/{row['id']}/badge?v={path.rsplit('/', 1)[-1]}") if path else None
         out.append(row)
     return out
 
@@ -211,7 +211,7 @@ def _view(conn: psycopg.Connection, clip: dict, resolved: dict, saved: bool, err
         "source": {
             "id": clip["source_id"], "width": resolved["src_w"], "height": resolved["src_h"],
             "channel": clip["channel"], "seriesId": clip["source_series_id"],
-            "videoUrl": f"/api/clips/{clip['id']}/source",
+            "videoUrl": deps.scoped(f"/clips/{clip['id']}/source"),
             # 한 프레임의 길이(단축키 ←/→). 못 읽으면 30 이다(ffmpeg.video_fps).
             "fps": ffmpeg.video_fps(str(deps.cfg.source_file(clip["source_path"]))),
         },
@@ -220,7 +220,7 @@ def _view(conn: psycopg.Connection, clip: dict, resolved: dict, saved: bool, err
         "stale": stale,
         "error": error,
         "geometry": resolved["geometry"],
-        "cardUrl": f"/api/cards/{cached.name}" if cached else None,
+        "cardUrl": deps.scoped(f"/cards/{cached.name}") if cached else None,
         "templates": _template_rows(conn),
         "series": _series_rows(conn),
     }
@@ -439,7 +439,7 @@ def preview_layout(clip_id: int, body: LayoutIn) -> dict:
             )
         except ffmpeg.FfmpegError as exc:
             raise HTTPException(500, f"미리보기를 그리지 못했습니다: {exc}") from exc
-    return {"layout": resolved["layout"], "geometry": resolved["geometry"], "cardUrl": f"/api/cards/{png.name}"}
+    return {"layout": resolved["layout"], "geometry": resolved["geometry"], "cardUrl": deps.scoped(f"/cards/{png.name}")}
 
 
 @router.post("/clips/{clip_id}/layout/scenes")

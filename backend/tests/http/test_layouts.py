@@ -12,37 +12,27 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
 
 from shorts_maker.adapters import ffmpeg, gemini
 from shorts_maker.db import store
-from shorts_maker.http import auth, deps, server
+from shorts_maker.http import deps, server
 
 from ..pipeline.test_templates import card as card_spec
-from ..support import make_config, reset_db
+from ..support import api_client, make_config, reset_db
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
-ADMIN = "layout-admin-password"
-READONLY = "layout-readonly-password"
 
 
 class LayoutApiTestCase(unittest.TestCase):
-    passwords: tuple[str, str] = ("", "")
-
     def setUp(self):
         self.url = reset_db()
-        auth.reset_throttle()
         self._tmp = tempfile.TemporaryDirectory()
         root = Path(self._tmp.name)
         self._saved = deps.cfg
-        deps.cfg = make_config(
-            root, web_dir=root / "none", admin_password=self.passwords[0], readonly_password=self.passwords[1],
-            api_token="", cookie_secure=False,
-        )
+        deps.cfg = make_config(root, web_dir=root / "none")
         self.addCleanup(self._tmp.cleanup)
         self.addCleanup(lambda: setattr(deps, "cfg", self._saved))
-        self.addCleanup(auth.reset_throttle)
         deps.cfg.source_dir.mkdir(parents=True, exist_ok=True)
         (deps.cfg.source_dir / "a.mp4").write_bytes(b"video")
         for name, value in (("video_size", (1920, 1080)), ("font_available", True)):
@@ -53,7 +43,7 @@ class LayoutApiTestCase(unittest.TestCase):
             ffmpeg, "render_still", side_effect=lambda dst, *a, **k: Path(dst).write_bytes(PNG)
         ).start()
         self.addCleanup(mock.patch.stopall)
-        self.client = TestClient(server.app)
+        self.client = api_client(server.app)
 
         with store.connect(self.url) as conn:
             self.source_id = conn.execute(
@@ -423,16 +413,18 @@ class SeriesTest(LayoutApiTestCase):
         self.assertIsNone(self.stored("select badge_path from series where id = %s", self.series_id)["badge_path"])
 
 
-class ReadonlyTest(LayoutApiTestCase):
-    passwords = (ADMIN, READONLY)
+class ViewerTest(LayoutApiTestCase):
+    """viewer(보기 권한)는 열기만 한다. 2026-11-30 까지는 "보기 전용 비밀번호" 였다 — 지금은 소속의 역할이다."""
 
-    def login(self, password: str) -> None:
-        self.assertEqual(200, self.client.post("/auth/login", json={"password": password}).status_code)
+    def setUp(self):
+        super().setUp()
+        self.editor = self.client
+        self.viewer = api_client(server.app, role="viewer")
 
-    def test_readonly_can_open_but_not_draw_or_save(self):
-        self.login(READONLY)
+    def test_viewer_can_open_but_not_draw_or_save(self):
+        self.client = self.viewer
         draft = self.opened()["layout"]
-        # 자막 줄은 DB 만 읽는다 — 보기 전용도 본다.
+        # 자막 줄은 DB 만 읽는다 — viewer 도 본다.
         self.assertEqual(200, self.client.get(f"/api/clips/{self.clip_id}/subtitles").status_code)
         self.assertEqual(403, self.client.post(f"/api/clips/{self.clip_id}/layout/preview", json={"layout": draft}).status_code)
         self.assertEqual(403, self.client.put(f"/api/clips/{self.clip_id}/layout", json={"layout": draft}).status_code)
@@ -456,13 +448,12 @@ class ReadonlyTest(LayoutApiTestCase):
         model.assert_not_called()
         self.still.assert_not_called()
 
-    def test_readonly_sees_a_card_an_admin_already_drew(self):
-        self.login(ADMIN)
+    def test_viewer_sees_a_card_an_editor_already_drew(self):
         draft = self.opened()["layout"]
-        url = self.client.post(f"/api/clips/{self.clip_id}/layout/preview", json={"layout": draft}).json()["cardUrl"]
-        self.client.post("/auth/logout")
-        self.login(READONLY)
-        self.assertEqual(200, self.client.get(url).status_code)
+        url = self.editor.post(f"/api/clips/{self.clip_id}/layout/preview", json={"layout": draft}).json()["cardUrl"]
+        # 서버가 준 주소는 그대로 쓰는 주소다 — 워크스페이스가 이미 실려 있다(deps.scoped).
+        self.assertTrue(url.startswith(f"/api/w/{self.editor.workspace_id}/cards/"), url)
+        self.assertEqual(200, self.viewer.get(url).status_code)
 
 
 if __name__ == "__main__":

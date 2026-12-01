@@ -1,9 +1,10 @@
 """유튜브 채널 연결 · 업로드 · 댓글 API(`http/youtube.py`) — 경계(tease §3-5 · §7-5).
 
 🔴 지키는 것: ① 콜백은 GET 인데 행동이라 메서드로 안 갈린다 — state 와 역할을 그 자리에서 본다
-② refresh token 은 **어떤 응답에도** 실리지 않는다(보기 전용도 읽는다) ③ 스튜디오 주소의 호스트가
-콜백 주소와 다르면 동의 화면에 보내기 전에 막는다(세션 쿠키가 따라가지 않는다) ④ 이 라우터는 스튜디오
-라우터 밑에 붙어 그 인증을 받는다.
+② refresh token 은 **어떤 응답에도** 실리지 않는다(viewer 도 읽는다) ③ 스튜디오 주소의 호스트가
+콜백 주소와 다르면 동의 화면에 보내기 전에 막는다(세션 쿠키가 따라가지 않는다) ④ 이 모듈의 라우터 셋은
+각자 붙은 곳의 조건을 받는다 — 멤버 · owner · 로그인(2026-11-30) ⑤ 콜백은 워크스페이스 주소 밖에 있고, 어느
+워크스페이스의 연결인지는 state 가 안다 — 돌아온 사람이 시작한 사람이고 아직 owner 여야 한다.
 """
 
 import dataclasses
@@ -14,11 +15,13 @@ from unittest import mock
 from shorts_maker.adapters import youtube
 from shorts_maker.answers import replies
 from shorts_maker.db import store
-from shorts_maker.http import deps, studio
+from shorts_maker.accounts import workspaces
+from shorts_maker.http import account, deps, studio
 from shorts_maker.http import youtube as youtube_routes
 from shorts_maker.pipeline import youtube_channel
 
-from .test_api_auth import READONLY, ApiAuthTestCase, _routes
+from ..support import join, make_user, other_workspace
+from .test_api_auth import EDITOR, OWNER, VIEWER, ApiAuthTestCase, _routes
 
 SECRET_REFRESH = "refresh-token-that-must-never-leave"
 
@@ -39,10 +42,14 @@ class YoutubeApiTestCase(ApiAuthTestCase):
             youtube_channel.save_channel(conn, youtube.Grant(refresh_token=SECRET_REFRESH, scopes=youtube.UPLOAD_SCOPE))
             conn.commit()
 
-    def stored_token(self) -> str | None:
-        with store.connect(deps.cfg.database_url) as conn:
+    def stored_token(self, workspace_id: str | None = None) -> str | None:
+        with store.use_workspace(workspace_id or self.workspace_id), store.connect(deps.cfg.database_url) as conn:
             row = conn.execute("select refresh_token from youtube_channel").fetchone()
         return row["refresh_token"] if row else None
+
+    def state(self, user_id: str, workspace_id: str | None = None) -> str:
+        """그 사람이 그 워크스페이스에서 [채널 연결] 을 눌렀을 때 생기는 state."""
+        return youtube_channel.issue_state(workspace_id or self.workspace_id, user_id)
 
     def seed_clip(self) -> tuple[int, int]:
         with store.connect(deps.cfg.database_url) as conn:
@@ -71,42 +78,66 @@ class YoutubeApiTestCase(ApiAuthTestCase):
     def callback(self, **query):
         return self.client.get(f"/api/youtube/callback?{urllib.parse.urlencode(query)}", follow_redirects=False)
 
-    def assert_back_home(self, response, result: str) -> None:
+    def assert_back_home(self, response, result: str, workspace_id: str | None = "mine") -> None:
+        """홈으로 303. 어느 워크스페이스의 연결인지 알면 그 홈, 모르면(state 가 틀렸다) 스튜디오 입구다."""
         self.assertEqual(response.status_code, 303, response.text)
         location = urllib.parse.urlsplit(response.headers["location"])
-        self.assertEqual(location.path, "/studio")
+        if workspace_id == "mine":
+            workspace_id = self.workspace_id
+        self.assertEqual(location.path, f"/studio/w/{workspace_id}" if workspace_id else "/studio")
         self.assertEqual(urllib.parse.parse_qs(location.query)["youtube"], [result])
 
 
 class MountTest(YoutubeApiTestCase):
-    def test_every_route_sits_under_the_studio_router(self):
-        # 🔴 앱에 직접 붙으면 `/api` 도 인증도 없이 열린다. 스튜디오 라우터 밑에서 `/api/...` 로 보여야 한다.
-        studio_paths = {(route.path, method) for route in _routes(studio.router.routes) for method in route.methods}
-        for route in youtube_routes.router.routes:
-            for method in route.methods:
-                with self.subTest(method=method, path=route.path):
-                    self.assertIn(("/api" + route.path, method), studio_paths)
+    def paths(self, router) -> set:
+        return {(route.path, method) for route in _routes(router.routes) for method in route.methods}
+
+    def test_every_route_sits_under_the_router_that_guards_it(self):
+        # 🔴 앱에 직접 붙으면 접두사도 인증도 없이 열린다. 셋 다 자기 자리에 보여야 한다.
+        mounts = (
+            (youtube_routes.router, studio.router, "/api/w/{workspace_id}"),              # 멤버
+            (youtube_routes.owner_router, studio.router, "/api/w/{workspace_id}/admin"),  # owner
+            (youtube_routes.account_router, account.router, "/api"),                      # 로그인
+        )
+        for sub, parent, prefix in mounts:
+            mounted = self.paths(parent)
+            self.assertTrue(sub.routes, "하위 라우터가 비어 있다")
+            for route in sub.routes:
+                for method in route.methods:
+                    with self.subTest(method=method, path=prefix + route.path):
+                        self.assertIn((prefix + route.path, method), mounted)
 
     def test_nothing_is_open_without_a_login(self):
-        for method, path in (("GET", "/api/youtube"), ("GET", "/api/youtube/callback"), ("DELETE", "/api/youtube")):
+        for method, path in (
+            ("GET", "/api/youtube"), ("GET", "/api/youtube/callback"),
+            ("POST", "/api/admin/youtube/connect"), ("DELETE", "/api/admin/youtube"),
+        ):
             with self.subTest(method=method, path=path):
                 self.assertEqual(self.client.request(method, path).status_code, 401)
 
 
 class ConnectTest(YoutubeApiTestCase):
     def test_hands_back_the_consent_url_with_a_fresh_state(self):
-        self.login()
-        response = self.client.post("/api/youtube/connect")
+        user_id = self.login()
+        response = self.client.post("/api/admin/youtube/connect")
         self.assertEqual(response.status_code, 200, response.text)
         url = urllib.parse.urlsplit(response.json()["url"])
         self.assertEqual(url.netloc, "accounts.google.com")
         state = urllib.parse.parse_qs(url.query)["state"][0]
-        self.assertTrue(youtube_channel.take_state(state))
+        # state 가 누가 어디서 시작했는지를 기억한다 — 콜백 주소에는 워크스페이스를 실을 수 없다.
+        self.assertEqual(youtube_channel.take_state(state), (self.workspace_id, user_id))
+
+    def test_only_the_owner_starts_a_connection(self):
+        # 채널을 바꾸면 이 워크스페이스의 영상이 다른 채널로 올라간다.
+        for role in (EDITOR, VIEWER):
+            with self.subTest(role=role):
+                self.login(role)
+                self.assertEqual(self.client.post("/api/admin/youtube/connect").status_code, 403)
 
     def test_missing_settings_say_where_to_put_them(self):
         deps.cfg = dataclasses.replace(deps.cfg, youtube_client_id="")
         self.login()
-        response = self.client.post("/api/youtube/connect")
+        response = self.client.post("/api/admin/youtube/connect")
         self.assertEqual(response.status_code, 400)
         self.assertIn(".env", response.json()["detail"])
 
@@ -114,50 +145,85 @@ class ConnectTest(YoutubeApiTestCase):
         # 🔴 127.0.0.1 로 열어 두고 localhost 로 돌아오면 쿠키가 없어 401 — 동의까지 마친 뒤에 터진다.
         deps.cfg = dataclasses.replace(deps.cfg, youtube_redirect_uri="http://localhost:8100/api/youtube/callback")
         self.login()
-        response = self.client.post("/api/youtube/connect")
+        response = self.client.post("/api/admin/youtube/connect")
         self.assertEqual(response.status_code, 400)
         self.assertIn("http://localhost:8100", response.json()["detail"])
 
 
 class CallbackTest(YoutubeApiTestCase):
     def test_a_good_callback_stores_the_grant_once(self):
-        self.login()
-        state = youtube_channel.issue_state()
+        state = self.state(self.login())
         grant = youtube.Grant(refresh_token="r-new", scopes=youtube.UPLOAD_SCOPE)
         with mock.patch.object(youtube, "exchange_code", return_value=grant) as exchange:
             self.assert_back_home(self.callback(state=state, code="c1"), "connected")
-            # 뒤로 가기·새로고침으로 같은 주소를 다시 열어도 두 번 바꾸지 않는다.
-            self.assert_back_home(self.callback(state=state, code="c1"), "failed")
+            # 뒤로 가기·새로고침으로 같은 주소를 다시 열어도 두 번 바꾸지 않는다. state 를 이미 써서 어느
+            # 워크스페이스였는지도 모른다 — 스튜디오 입구로 간다.
+            self.assert_back_home(self.callback(state=state, code="c1"), "failed", workspace_id=None)
         exchange.assert_called_once_with(deps.cfg, "c1")
         self.assertEqual(self.stored_token(), "r-new")
+
+    def test_the_grant_lands_in_the_workspace_the_state_names(self):
+        # 🔴 콜백은 워크스페이스 주소 밖으로 들어온다. 저장할 곳은 state 가 정한다 — 두 곳의 owner 인 사람이
+        # 한쪽에서 시작한 연결이 다른 쪽에 저장되면 그 팀의 영상이 엉뚱한 채널로 올라간다.
+        theirs = other_workspace(self.url)
+        user_id = self.login()
+        join(self.url, theirs, user_id, OWNER)
+        grant = youtube.Grant(refresh_token="r-theirs", scopes=youtube.UPLOAD_SCOPE)
+        with mock.patch.object(youtube, "exchange_code", return_value=grant):
+            self.assert_back_home(self.callback(state=self.state(user_id, theirs), code="c1"), "connected", theirs)
+        self.assertEqual(self.stored_token(theirs), "r-theirs")
+        self.assertIsNone(self.stored_token())
 
     def test_a_state_this_server_did_not_make_is_refused(self):
         # 🔴 CSRF — 남이 만든 동의 링크로 남의 채널이 우리 스튜디오에 연결되면 영상이 그쪽으로 올라간다.
         self.login()
         with mock.patch.object(youtube, "exchange_code") as exchange:
-            self.assert_back_home(self.callback(state="forged", code="c1"), "failed")
-            self.assert_back_home(self.callback(code="c1"), "failed")
+            self.assert_back_home(self.callback(state="forged", code="c1"), "failed", workspace_id=None)
+            self.assert_back_home(self.callback(code="c1"), "failed", workspace_id=None)
         exchange.assert_not_called()
         self.assertIsNone(self.stored_token())
 
-    def test_readonly_cannot_connect_even_with_a_live_state(self):
-        # GET 이라 deps.SAFE_METHODS 를 통과한다. 그 자리에서 막는다.
-        self.login(READONLY)
-        state = youtube_channel.issue_state()
+    def test_someone_else_cannot_finish_a_connection_another_person_started(self):
+        # 시작한 사람과 돌아온 사람이 같아야 한다. 같은 워크스페이스의 다른 owner 여도 그렇다 —
+        # 남이 만든 동의 링크를 눌러 자기 구글 계정의 채널을 연결하게 만드는 길이다.
+        starter = make_user(self.url)
+        join(self.url, self.workspace_id, starter, OWNER)
+        self.login(OWNER)
         with mock.patch.object(youtube, "exchange_code") as exchange:
-            response = self.callback(state=state, code="c1")
-        self.assertEqual(response.status_code, 403)
+            self.assert_back_home(self.callback(state=self.state(starter), code="c1"), "failed", workspace_id=None)
         exchange.assert_not_called()
         self.assertIsNone(self.stored_token())
+
+    def test_only_an_owner_finishes_even_with_a_live_state(self):
+        # GET 이라 deps.SAFE_METHODS 를 통과한다. 그 자리에서 막는다. state 는 owner 만 부르는 POST 에서만
+        # 나오지만, 동의 화면에 머무는 사이에 owner 에서 내려갔을 수 있다.
+        for role in (EDITOR, VIEWER):
+            with self.subTest(role=role):
+                state = self.state(self.login(role))
+                with mock.patch.object(youtube, "exchange_code") as exchange:
+                    response = self.callback(state=state, code="c1")
+                self.assertEqual(response.status_code, 403)
+                exchange.assert_not_called()
+                self.assertIsNone(self.stored_token())
+
+    def test_a_person_removed_meanwhile_cannot_finish(self):
+        keeper = make_user(self.url)
+        join(self.url, self.workspace_id, keeper, OWNER)
+        user_id = self.login(OWNER)
+        state = self.state(user_id)
+        with store.connect(self.url) as conn:
+            workspaces.remove_member(conn, self.workspace_id, user_id)
+        with mock.patch.object(youtube, "exchange_code") as exchange:
+            self.assertEqual(self.callback(state=state, code="c1").status_code, 403)
+        exchange.assert_not_called()
 
     def test_a_cancelled_consent_goes_home_quietly(self):
-        self.login()
-        self.assert_back_home(self.callback(state=youtube_channel.issue_state(), error="access_denied"), "denied")
+        state = self.state(self.login())
+        self.assert_back_home(self.callback(state=state, error="access_denied"), "denied")
         self.assertIsNone(self.stored_token())
 
     def test_an_exchange_failure_goes_home_with_the_reason(self):
-        self.login()
-        state = youtube_channel.issue_state()
+        state = self.state(self.login())
         with mock.patch.object(youtube, "exchange_code", side_effect=youtube.YoutubeError("업로드 권한이 체크되지 않았다")):
             response = self.callback(state=state, code="c1")
         self.assert_back_home(response, "failed")
@@ -166,10 +232,10 @@ class CallbackTest(YoutubeApiTestCase):
 
 class TokenNeverLeavesTest(YoutubeApiTestCase):
     def test_no_response_carries_the_refresh_token(self):
-        # 🔴 이 값만 있으면 그 채널에 영상을 올릴 수 있다. 보기 전용도 읽는 응답들이다.
+        # 🔴 이 값만 있으면 그 채널에 영상을 올릴 수 있다. viewer 도 읽는 응답들이다.
         source_id, clip_id = self.seed_clip()
         self.connect_channel()
-        self.login(READONLY)
+        self.login(VIEWER)
         for path in ("/api/youtube", f"/api/clips/{clip_id}/youtube", f"/api/sources/{source_id}"):
             with self.subTest(path=path):
                 response = self.client.get(path)
@@ -190,7 +256,7 @@ class DisconnectTest(YoutubeApiTestCase):
         self.connect_channel()
         self.login()
         with mock.patch.object(youtube, "revoke", return_value=False) as revoke:
-            response = self.client.delete("/api/youtube")
+            response = self.client.delete("/api/admin/youtube")
         self.assertEqual(response.json(), {"disconnected": True, "revoked": False})
         revoke.assert_called_once_with(SECRET_REFRESH)
         self.assertIsNone(self.stored_token())
@@ -259,14 +325,14 @@ class CommentApiTest(YoutubeApiTestCase):
 
     def test_the_draft_says_why_a_page_question_cannot_be_replied_to(self):
         _, question_id = self.seed_question(origin="page")
-        self.login(READONLY)
+        self.login(VIEWER)
         body = self.client.get(f"/api/questions/{question_id}/reply").json()
         self.assertIn("유튜브 댓글", body["blocked"])
         self.assertEqual(self.client.get("/api/questions/9999/reply").status_code, 404)
 
     def test_readonly_cannot_reply(self):
         _, question_id = self.seed_question()
-        self.login(READONLY)
+        self.login(VIEWER)
         with mock.patch.object(replies, "post") as post:
             response = self.client.post(f"/api/questions/{question_id}/reply", json={"text": "답"})
         self.assertEqual(response.status_code, 403)
@@ -299,7 +365,7 @@ class StatsApiTest(YoutubeApiTestCase):
 
     def test_the_tab_reads_without_calling_youtube_even_for_readonly(self):
         source_id, _ = self.seed_clip()
-        self.login(READONLY)
+        self.login(VIEWER)
         with mock.patch.object(youtube, "analytics_report") as analytics, \
                 mock.patch.object(youtube, "video_stats") as stats:
             body = self.client.get(f"/api/sources/{source_id}/youtube/stats").json()
@@ -328,5 +394,5 @@ class StatsApiTest(YoutubeApiTestCase):
 
     def test_readonly_cannot_refresh(self):
         source_id, _ = self.seed_clip()
-        self.login(READONLY)
+        self.login(VIEWER)
         self.assertEqual(self.client.post(f"/api/sources/{source_id}/youtube/stats").status_code, 403)

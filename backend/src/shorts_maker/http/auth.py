@@ -1,46 +1,59 @@
-"""관리자 로그인 (비밀번호 1개 + 서명된 세션 쿠키).
+"""세션 쿠키와 속도 제한 — 로그인의 HTTP 쪽 절반.
 
-Spring 프록시 뒤에 있을 때는 이 파일이 필요 없었다 — backend 가 이미 REALM_ADMIN 을
-확인했고, 이 서비스는 도커 네트워크 안에서만 닿았다. 독립하면서 그 전제가 사라졌다.
+누구인가를 정하는 일(계정 · 비밀번호 해시 · 세션 행)은 `accounts/` 가 한다. 여기는 **요청에 붙는 것**만 남았다:
 
-**회원가입은 없다.** 계정이 아니라 **역할이 둘**이다(2026-09-16).
+  · 쿠키 — 이름과 속성을 한 곳에서 정한다
+  · 실패 잠금 — 틀린 비밀번호 · 틀린 가입 코드를 IP 별로 세고 잠근다
+  · 요청 수 제한 — 가입 · 둘러보기처럼 맞고 틀림이 없는 요청을 IP 별로 센다
 
-  `admin`    — 전부 할 수 있다. `SHORTS_ADMIN_PASSWORD`
-  `readonly` — **보기만** 한다. `SHORTS_READONLY_PASSWORD`
-
-🔴 보기 전용을 만든 이유는 편의가 아니다. 해커톤 심사처럼 여럿이 스튜디오를 들여다보는 동안
-누군가 [답하기]를 누르면 Gemini 하루 할당량이 타고 실데이터가 바뀐다. 구경은 열되 행동은 막는
-자리가 필요했다. 무엇이 행동인지는 **HTTP 메서드**로 가른다(http/deps.py) — 엔드포인트마다
-적으면 새로 생긴 것을 반드시 빠뜨린다.
-
-사용자 개념(가입·소유자)은 여전히 없다. 넣는 순간 모든 테이블에 소유자 스코프가 필요해지고,
-워커 1개짜리 잡 큐가 사용자 간 공유 병목이 된다(설계 문서 §13).
-
-라이브러리를 쓰지 않는 이유: 서명 토큰은 stdlib hmac 으로 20줄이면 끝나고, 이 레포는
-같은 이유로 .env 파서도 직접 두고 있다(config.py).
+2026-11-30 까지 이 파일은 "비밀번호 둘 + 역할이 담긴 서명 쿠키" 였다(update_plan D19). 서명 토큰은 서버가 끊을 수
+없어서 — 멤버를 내보내도 쿠키가 살아 있는 동안은 들어온다 — 서버 세션으로 바꿨고 서명 코드는 지웠다.
 """
 
-import base64
-import hmac
 import threading
 import time
-from hashlib import sha256
+
+from fastapi import Response
 
 COOKIE_NAME = "sm_session"
+
+
+def set_cookie(response: Response, token: str, max_age_sec: int, secure: bool) -> None:
+    response.set_cookie(
+        COOKIE_NAME,
+        token,
+        max_age=max_age_sec,
+        # 🔴 httponly: 쿠키를 JS 에서 못 읽게 한다. XSS 가 나도 세션이 바로 새지는 않는다
+        # (admin-web 은 localStorage 였고, 그건 스크립트가 그대로 읽어간다).
+        httponly=True,
+        # lax: 외부 사이트에서 넘어온 POST 에 쿠키가 실리지 않는다 → CSRF 의 기본 경로가 막힌다.
+        # strict 로 올리지 않는 이유: 유튜브 동의 화면에서 돌아오는 콜백이 외부에서 넘어온 GET 이라 쿠키가 실려야 한다.
+        samesite="lax",
+        secure=secure,
+        path="/",
+    )
+
+
+def clear_cookie(response: Response) -> None:
+    response.delete_cookie(COOKIE_NAME, path="/")
+
+
+# ---------------------------------------------------------------- 실패 잠금
 
 # 🔴 무차별 대입은 실제 위협이다. 창이 없으면 초당 수천 번 시도로 짧은 비밀번호는 며칠이면 뚫린다.
 #
 # **실패는 IP 별로 센다**(2026-09-16). 예전에는 프로세스 전역 카운터 하나였고, 1인용 도구라는
-# 전제에서는 그 절충이 맞았다. 보기 전용 비밀번호를 **화면에 공개**하면서 전제가 바뀌었다 —
-# 서로 모르는 여러 명이 동시에 로그인한다. 전역 카운터면 **남 다섯 명의 오타가 나를 잠근다**:
-# 복사하다 끝에 붙은 공백 하나면 실패 한 번이고, 다섯 번이면 60초 동안 아무도(관리자 포함)
-# 못 들어온다. 심사 도중 가장 먼저 터질 자리였다.
+# 전제에서는 그 절충이 맞았다. 여럿이 로그인하게 되면서 전제가 바뀌었다 — 전역 카운터면
+# **남 다섯 명의 오타가 나를 잠근다**: 다섯 번이면 60초 동안 아무도 못 들어온다.
 #
 # IP 를 돌려가며 두드리는 공격은 **전역 백스톱**이 받는다 — 창 안 전체 실패가 GLOBAL_MAX_FAILURES
 # 를 넘으면 그때는 다 같이 잠근다. 평범한 오타로는 닿지 않는 값이라 사람을 막지 않는다.
 #
-# 세는 방식도 바꿨다: 성공할 때까지 누적하는 대신 **창 안의 실패**만 본다. 하루 종일 드문드문
+# 세는 방식: 성공할 때까지 누적하는 대신 **창 안의 실패**만 본다. 하루 종일 드문드문
 # 틀린 것이 쌓여 잠기는 일이 없다.
+#
+# 무엇이 실패인가(2026-11-30): 틀린 로그인과 **틀린 가입 코드**. 가입 코드는 서버에 하나뿐인 값이라 로그인
+# 비밀번호보다 두드릴 값어치가 크다.
 #
 # 상태는 프로세스 메모리에만 있다 — 재기동하면 풀린다. 재기동을 일으킬 수 있는 공격자라면
 # 이미 더 큰 문제가 있다.
@@ -59,69 +72,6 @@ _global_failures: list[float] = []
 _global_locked_until = 0.0
 
 
-def _key(password: str) -> bytes:
-    """서명 키를 비밀번호에서 파생한다.
-
-    비밀번호를 그대로 키로 쓰지 않는 이유: 쿠키에 실려 나가는 서명값에서 비밀번호 자체를
-    공격할 여지를 남기지 않기 위해서다. 파생이라 **비밀번호를 바꾸면 기존 세션이 전부
-    무효**가 된다 — 유출됐을 때 원하는 동작이다.
-    """
-    return hmac.new(b"shorts_maker/session-v1", password.encode("utf-8"), sha256).digest()
-
-
-def _sign(key: bytes, message: str) -> str:
-    digest = hmac.new(key, message.encode("ascii"), sha256).digest()
-    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
-
-
-ADMIN = "admin"
-READONLY = "readonly"
-ROLES = (ADMIN, READONLY)
-
-
-def issue(password: str, ttl_hours: int, role: str = ADMIN) -> str:
-    """`<역할>.<만료 epoch>.<서명>` 형태의 세션 토큰.
-
-    🔴 **역할이 서명 안에 들어간다.** 쿠키 문자열의 `readonly` 를 `admin` 으로 고치면 서명이
-    깨진다. 게다가 역할마다 서명 키가 다르다 — 키는 그 역할의 비밀번호에서 파생된다.
-
-    형식이 2026-09-16 에 바뀌었다(예전에는 `<만료>.<서명>`). 옛 쿠키는 verify 에서 떨어지고
-    사용자는 다시 로그인한다 — 세션 하나 끊기는 쪽이 역할 없는 토큰을 관리자로 읽는 쪽보다 낫다.
-    """
-    if role not in ROLES:
-        raise ValueError(f"없는 역할이다: {role}")
-    expires = int(time.time()) + ttl_hours * 3600
-    return f"{role}.{expires}.{_sign(_key(password), f'{role}.{expires}')}"
-
-
-def verify(password: str, token: str, role: str = ADMIN) -> bool:
-    """이 토큰이 **그 역할로** 유효한가."""
-    parts = token.split(".")
-    if len(parts) != 3:
-        return False
-    got_role, head, signature = parts
-    if got_role != role or not head.isdigit():
-        return False
-    # 서명을 먼저 본다. 만료 검사를 먼저 하면 위조 토큰과 만료 토큰의 응답 시간이 갈린다.
-    if not hmac.compare_digest(signature, _sign(_key(password), f"{got_role}.{head}")):
-        return False
-    return int(head) > time.time()
-
-
-def role_of(admin_password: str, readonly_password: str, token: str | None) -> str | None:
-    """이 쿠키가 말하는 역할. 없거나 위조면 None.
-
-    🔴 관리자를 먼저 본다. 두 비밀번호를 같게 설정한 실수에서도 권한이 낮은 쪽으로 새지 않는다.
-    """
-    if not token:
-        return None
-    if admin_password and verify(admin_password, token, ADMIN):
-        return ADMIN
-    if readonly_password and verify(readonly_password, token, READONLY):
-        return READONLY
-    return None
-
-
 def _prune(now: float) -> None:
     """창을 벗어난 기록을 버린다. 부르는 쪽이 `_lock` 을 쥐고 있어야 한다."""
     global _global_locked_until
@@ -137,14 +87,18 @@ def _prune(now: float) -> None:
     _global_failures[:] = [t for t in _global_failures if now - t < WINDOW_SEC]
     if _global_locked_until <= now:
         _global_locked_until = 0.0
-    # 🔴 무한히 자라는 dict 를 프로세스에 두지 않는다. X-Real-IP 는 nginx 가 덮어써서 위조할 수
+    # 🔴 무한히 자라는 dict 를 프로세스에 두지 않는다. IP 헤더는 앞단이 덮어써서 위조할 수
     # 없으니 실제로는 방문자 수만큼만 자라지만, 상한 없는 메모리는 그 자체로 버그다.
     if len(_failures) > MAX_TRACKED_IPS:
         _failures.clear()
 
 
 def locked_for(ip: str) -> int:
-    """이 IP 가 지금 잠겨 있으면 남은 초, 아니면 0. 전역 백스톱이 걸렸으면 모두가 잠긴다."""
+    """이 IP 가 지금 잠겨 있으면 남은 초, 아니면 0. 전역 백스톱이 걸렸으면 모두가 잠긴다.
+
+    🔴 잠긴 동안에는 **맞는 비밀번호도** 받지 않는다 — 확인 자체를 하지 않아야 잠금이 뜻이 있다. 그래서 부르는 쪽은
+    비밀번호를 보기 **전에** 이걸 먼저 부른다(`server.login`).
+    """
     now = time.time()
     with _lock:
         _prune(now)
@@ -153,61 +107,66 @@ def locked_for(ip: str) -> int:
     return max(0, int(remaining)) if remaining > 0 else 0
 
 
-def _record_failure(ip: str) -> None:
-    """부르는 쪽이 `_lock` 을 쥔다."""
+def note_failure(ip: str) -> None:
+    """틀린 시도 하나. 창 안에 MAX_FAILURES 번이면 그 IP 를 잠근다."""
     global _global_locked_until
     now = time.time()
-    _prune(now)
-    _failures.setdefault(ip, []).append(now)
-    _global_failures.append(now)
-    if len(_failures[ip]) >= MAX_FAILURES:
-        _locked_until[ip] = now + LOCKOUT_SEC
+    with _lock:
+        _prune(now)
+        _failures.setdefault(ip, []).append(now)
+        _global_failures.append(now)
+        if len(_failures[ip]) >= MAX_FAILURES:
+            _locked_until[ip] = now + LOCKOUT_SEC
+            _failures.pop(ip, None)
+        if len(_global_failures) >= GLOBAL_MAX_FAILURES:
+            _global_locked_until = now + LOCKOUT_SEC
+            _global_failures.clear()
+
+
+def note_success(ip: str) -> None:
+    """맞았다. 그 IP 의 실패 기록을 지운다 — 네 번 틀리고 맞힌 사람이 다음 오타 하나에 잠기지 않는다."""
+    with _lock:
         _failures.pop(ip, None)
-    if len(_global_failures) >= GLOBAL_MAX_FAILURES:
-        _global_locked_until = now + LOCKOUT_SEC
-        _global_failures.clear()
+        _locked_until.pop(ip, None)
 
 
-def _forget(ip: str) -> None:
-    """성공한 IP 의 실패 기록을 지운다. 부르는 쪽이 `_lock` 을 쥔다."""
-    _failures.pop(ip, None)
-    _locked_until.pop(ip, None)
+# ---------------------------------------------------------------- 요청 수 제한
 
+class Limiter:
+    """IP 하나가 창 안에 보낼 수 있는 요청 수. 맞고 틀림이 없는 요청에 쓴다 — 가입(계정이 생긴다) · 둘러보기(세션이 생긴다).
 
-def _matches(secret: str, attempt: str) -> bool:
-    """🔴 `==` 로 비교하면 일치하는 접두사 길이만큼 시간이 달라져 한 글자씩 복원된다.
-
-    앞뒤 공백을 뗀 값도 받아 준다. 비밀번호를 **화면에서 복사해 붙이는** 사용이 기본이 되면서
-    끝에 붙은 공백 하나가 실패로 세는 일이 실제로 생긴다 — 그 실패는 보안이 아니라 잠금만 채운다.
+    2026-11-30 까지 시청자 질문에 쓰던 것(`answers/viewers.check_rate`)과 같은 방식이다: 메모리에 최근 요청 시각을
+    두고 창으로 센다. 그쪽은 시청자 쪽과 함께 걷어냈고 계정 쪽에 새로 둔다.
     """
-    return hmac.compare_digest(attempt, secret) or hmac.compare_digest(attempt.strip(), secret)
 
+    def __init__(self, limit: int, window_sec: int) -> None:
+        self.limit, self.window_sec = limit, window_sec
+        self._lock = threading.Lock()
+        self._seen: dict[str, list[float]] = {}
 
-def check(password: str, attempt: str, ip: str) -> bool:
-    """비밀번호를 확인하고 그 IP 의 실패 기록을 갱신한다. 잠긴 동안에는 호출하지 않는다."""
-    with _lock:
-        if _matches(password, attempt):
-            _forget(ip)
+    def allow(self, key: str) -> bool:
+        """받아도 되면 그 요청을 세고 True. 넘쳤으면 세지 않고 False — 막힌 요청이 창을 늘리지 않는다."""
+        now = time.time()
+        with self._lock:
+            recent = [t for t in self._seen.get(key, []) if now - t < self.window_sec]
+            if len(recent) >= self.limit:
+                self._seen[key] = recent
+                return False
+            recent.append(now)
+            self._seen[key] = recent
+            if len(self._seen) > MAX_TRACKED_IPS:
+                self._seen.clear()
             return True
-        _record_failure(ip)
-        return False
+
+    def reset(self) -> None:
+        with self._lock:
+            self._seen.clear()
 
 
-def authenticate(admin_password: str, readonly_password: str, attempt: str, ip: str) -> str | None:
-    """비밀번호로 역할을 정한다. 맞으면 역할, 아니면 None.
-
-    🔴 실패는 **한 번만** 센다. 두 비밀번호를 각각 `check` 로 확인하면 틀린 입력 하나가
-    카운터를 둘 올려 잠금이 절반 속도로 찬다.
-    """
-    with _lock:
-        if admin_password and _matches(admin_password, attempt):
-            _forget(ip)
-            return ADMIN
-        if readonly_password and _matches(readonly_password, attempt):
-            _forget(ip)
-            return READONLY
-        _record_failure(ip)
-        return None
+# 가입: 한 사람이 1분에 몇 번씩 가입할 일이 없다. 오타로 되돌아온 것까지 넉넉히 받는 값이다.
+signups = Limiter(limit=10, window_sec=60)
+# 둘러보기: 누를 때마다 세션 행이 하나 생긴다. 같은 공유기 뒤의 여럿(행사장)이 함께 눌러도 닿지 않을 값으로 잡았다.
+guests = Limiter(limit=30, window_sec=60)
 
 
 def reset_throttle() -> None:
@@ -218,3 +177,5 @@ def reset_throttle() -> None:
         _locked_until.clear()
         _global_failures.clear()
         _global_locked_until = 0.0
+    signups.reset()
+    guests.reset()

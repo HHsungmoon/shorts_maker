@@ -24,9 +24,11 @@ from ..adapters import youtube
 # 동의 화면에 머무를 수 있는 시간. 넘으면 다시 누른다.
 STATE_TTL_SEC = 600
 
-# 🔴 state 는 **프로세스 메모리**에 둔다. 운영자 1명 · 프로세스 1개라 충분하고, 재기동하면 사라지는데
+# 🔴 state 는 **프로세스 메모리**에 둔다. 프로세스 1개라 충분하고, 재기동하면 사라지는데
 # 그건 "동의 화면에 있던 사람이 다시 누른다" 일 뿐이다. 워커를 여럿 띄우면 여기를 DB 로 옮긴다.
-_states: dict[str, float] = {}
+# 값은 (만료 시각, 워크스페이스, 사람)이다(2026-11-30). 콜백 주소에는 워크스페이스를 실을 수 없어서 — Cloud 콘솔의
+# 리디렉션 URI 와 글자까지 같아야 한다 — 어느 워크스페이스의 누가 시작했는지를 state 가 기억한다.
+_states: dict[str, tuple[float, str, str]] = {}
 _lock = threading.Lock()
 
 
@@ -146,14 +148,15 @@ def forget_channel(conn: psycopg.Connection) -> str | None:
 
 # ---------------------------------------------------------------- 연결 흐름
 
-def start(cfg: config.Config, hostname: str | None) -> str:
-    """동의 화면 주소. `hostname` 은 지금 스튜디오를 연 주소의 호스트다."""
+def start(cfg: config.Config, hostname: str | None, workspace_id: str, user_id: str) -> str:
+    """동의 화면 주소. `hostname` 은 지금 스튜디오를 연 주소의 호스트다. `workspace_id` · `user_id` 는 연결을
+    시작한 owner 와 그 워크스페이스 — 콜백이 state 에서 되찾는다."""
     if not configured(cfg):
         raise ChannelError(
             "SHORTS_YOUTUBE_CLIENT_ID · SHORTS_YOUTUBE_CLIENT_SECRET 이 .env 에 없습니다(backend/.env.example 참고)"
         )
     check_host(cfg, hostname)
-    return youtube.authorize_url(cfg, issue_state())
+    return youtube.authorize_url(cfg, issue_state(workspace_id, user_id))
 
 
 def check_host(cfg: config.Config, hostname: str | None) -> None:
@@ -215,23 +218,28 @@ def disconnect(conn: psycopg.Connection) -> dict:
     return {"disconnected": token is not None, "revoked": revoked}
 
 
-def issue_state() -> str:
+def issue_state(workspace_id: str, user_id: str) -> str:
     """CSRF 막이 — 이 서버가 방금 시작한 연결인지 콜백에서 확인한다. 남이 만든 동의 링크로 남의 채널이
-    우리 스튜디오에 연결되면 영상이 그쪽으로 올라간다."""
+    우리 스튜디오에 연결되면 영상이 그쪽으로 올라간다. 누가 어느 워크스페이스에서 시작했는지도 함께 묶는다."""
     state = secrets.token_urlsafe(24)
     now = time.monotonic()
     with _lock:
-        # 버려진 것(동의 화면을 닫고 떠난 것)을 여기서 치운다. 운영자 1명이라 많아야 몇 개다.
-        for key in [k for k, expires in _states.items() if expires < now]:
+        # 버려진 것(동의 화면을 닫고 떠난 것)을 여기서 치운다. owner 만 만들 수 있어 많아야 몇 개다.
+        for key in [k for k, (expires, _, _) in _states.items() if expires < now]:
             del _states[key]
-        _states[state] = now + STATE_TTL_SEC
+        _states[state] = (now + STATE_TTL_SEC, str(workspace_id), str(user_id))
     return state
 
 
-def take_state(state: str | None) -> bool:
-    """🔴 한 번 쓰면 사라진다. 같은 콜백 주소를 다시 열어도(뒤로 가기·새로고침) 두 번 저장되지 않는다."""
+def take_state(state: str | None) -> tuple[str, str] | None:
+    """이 state 가 묶어 둔 (워크스페이스, 사람). 이 서버가 만든 것이 아니거나 만료됐으면 None.
+
+    🔴 한 번 쓰면 사라진다. 같은 콜백 주소를 다시 열어도(뒤로 가기·새로고침) 두 번 저장되지 않는다.
+    """
     if not state:
-        return False
+        return None
     with _lock:
-        expires = _states.pop(state, None)
-    return expires is not None and expires >= time.monotonic()
+        found = _states.pop(state, None)
+    if found is None or found[0] < time.monotonic():
+        return None
+    return found[1], found[2]

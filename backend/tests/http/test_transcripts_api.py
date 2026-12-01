@@ -10,13 +10,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fastapi.testclient import TestClient
 
 from shorts_maker.db import store
 from shorts_maker.http import deps, server
 from shorts_maker.pipeline import transcripts
 
-from ..support import make_config, reset_db
+from ..support import api_client, make_config, reset_db
 
 
 class TranscriptApiTest(unittest.TestCase):
@@ -25,8 +24,8 @@ class TranscriptApiTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         root = Path(self._tmp.name)
         self._saved = deps.cfg
-        deps.cfg = make_config(root, web_dir=root / "none", admin_password="", api_token="")
-        self.client = TestClient(server.app)
+        deps.cfg = make_config(root, web_dir=root / "none")
+        self.client = api_client(server.app)
         self.addCleanup(self._tmp.cleanup)
         self.addCleanup(lambda: setattr(deps, "cfg", self._saved))
         with store.connect(self.url) as conn:

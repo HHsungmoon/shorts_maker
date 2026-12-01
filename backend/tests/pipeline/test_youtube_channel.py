@@ -51,17 +51,21 @@ class StoreTest(ChannelTestCase):
         self.assertEqual(self.conn.execute("select count(*) as n from youtube_channel").fetchone()["n"], 1)
 
 
+# state 가 기억하는 것 — 연결을 시작한 워크스페이스와 사람(2026-11-30). 값의 꼴은 보지 않고 그대로 돌려준다.
+WHERE, WHO = "ws-1", "user-1"
+
+
 class StartTest(ChannelTestCase):
     def test_hands_out_a_consent_url_carrying_a_live_state(self):
-        url = youtube_channel.start(self.cfg, "localhost")
+        url = youtube_channel.start(self.cfg, "localhost", WHERE, WHO)
         self.assertTrue(url.startswith(youtube.AUTH_URL))
         state = url.split("state=")[1].split("&")[0]
-        self.assertTrue(youtube_channel.take_state(state))
+        self.assertEqual(youtube_channel.take_state(state), (WHERE, WHO))
 
     def test_missing_settings_are_refused(self):
         cfg = make_config(Path(self._tmp.name))
         with self.assertRaises(youtube_channel.ChannelError):
-            youtube_channel.start(cfg, "localhost")
+            youtube_channel.start(cfg, "localhost", WHERE, WHO)
 
     def test_another_host_is_refused_but_another_port_is_fine(self):
         # 🔴 쿠키는 호스트별이고 포트는 가르지 않는다 — vite(5173)에서 열어도 8100 콜백에 쿠키가 실린다.
@@ -73,21 +77,28 @@ class StartTest(ChannelTestCase):
 
 class StateTest(ChannelTestCase):
     def test_a_state_works_once(self):
-        state = youtube_channel.issue_state()
-        self.assertTrue(youtube_channel.take_state(state))
-        self.assertFalse(youtube_channel.take_state(state))
+        state = youtube_channel.issue_state(WHERE, WHO)
+        self.assertEqual(youtube_channel.take_state(state), (WHERE, WHO))
+        self.assertIsNone(youtube_channel.take_state(state))
+
+    def test_each_state_remembers_who_started_it_and_where(self):
+        # 콜백 주소에는 워크스페이스를 실을 수 없다(Cloud 콘솔 값과 같아야 한다). state 가 대신 기억한다.
+        first = youtube_channel.issue_state("ws-a", "user-a")
+        second = youtube_channel.issue_state("ws-b", "user-b")
+        self.assertEqual(youtube_channel.take_state(second), ("ws-b", "user-b"))
+        self.assertEqual(youtube_channel.take_state(first), ("ws-a", "user-a"))
 
     def test_unknown_or_missing_states_are_refused(self):
-        self.assertFalse(youtube_channel.take_state("forged"))
-        self.assertFalse(youtube_channel.take_state(None))
-        self.assertFalse(youtube_channel.take_state(""))
+        self.assertIsNone(youtube_channel.take_state("forged"))
+        self.assertIsNone(youtube_channel.take_state(None))
+        self.assertIsNone(youtube_channel.take_state(""))
 
     def test_a_state_expires(self):
         now = 1000.0
         with mock.patch("time.monotonic", side_effect=lambda: now):
-            state = youtube_channel.issue_state()
+            state = youtube_channel.issue_state(WHERE, WHO)
             now += youtube_channel.STATE_TTL_SEC + 1
-            self.assertFalse(youtube_channel.take_state(state))
+            self.assertIsNone(youtube_channel.take_state(state))
 
 
 class FinishTest(ChannelTestCase):

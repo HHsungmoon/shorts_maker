@@ -1,9 +1,15 @@
 """유튜브 API — 채널 연결 · Shorts 업로드 · 댓글 질문과 답글 · 성과(tease §3-5 · §7-5 · §7-6). **인증 필요.**
 
-🔴 이 라우터는 **스튜디오 라우터의 하위 라우터**다. `studio.py` 가 `router.include_router(youtube.router)`
-로 붙이고, 그때 스튜디오 라우터의 `/api` 접두사와 `require_auth` 가 이 라우트들에 함께 붙는다. 그래서
-여기에는 접두사도 인증도 적지 않는다. 🔴 앱(`server.py`)에 **직접** 붙이면 인증 없이 열린다 —
-`tests/http/test_api_auth.py` 가 `/api` 밖 라우트를, `tests/http/test_youtube.py` 가 이 라우터의 소속을 본다.
+🔴 이 모듈의 라우터 셋은 전부 **하위 라우터**다. 접두사도 인증도 적지 않는다 — 붙는 곳의 것을 받는다(2026-11-30):
+
+  `router`          워크스페이스 라우터(`studio.py`)에 붙는다 → `/api/w/{workspace_id}/…`, 멤버
+                    연결 상태 · 업로드 · 댓글과 답글 · 성과
+  `owner_router`    관리 라우터(`workspace_admin.py`)에 붙는다 → `/api/w/{workspace_id}/admin/…`, owner
+                    채널 연결(동의 화면 주소) · 연결 끊기
+  `account_router`  계정 라우터(`account.py`)에 붙는다 → `/api/youtube/callback`, 로그인
+                    Google 이 돌려보내는 자리
+
+🔴 앱(`server.py`)에 **직접** 붙이면 인증 없이 열린다 — `tests/http/test_api_auth.py` 가 라우트 테이블을 돌며 본다.
 
 도메인 로직은 없다. 무엇을 저장하고 언제 거절하나는 `pipeline/youtube_channel.py`(연결) ·
 `pipeline/upload.py`(업로드) · `answers/comments.py`(댓글 → 질문) · `answers/replies.py`(답글) ·
@@ -11,9 +17,10 @@
 여기는 HTTP 로 옮기기만 한다.
 
 🔴 콜백은 **GET 인데 행동이다**(토큰을 저장한다). Google 이 브라우저를 GET 으로 돌려보내니 메서드를
-바꿀 수 없고, 그래서 `deps.SAFE_METHODS` 로 갈리지 않는다. 구간 미리보기처럼 그 자리에서 막는다 —
-① state 가 이 서버가 방금 만든 것인지(CSRF) ② 관리자인지. state 는 관리자만 부를 수 있는 POST 에서만
-나오므로 ②는 이중 울타리다. ①을 먼저 본다 — 틀린 state 는 홈으로 돌려보낸다(303).
+바꿀 수 없고, 그래서 `deps.SAFE_METHODS` 로 갈리지 않는다. 구간 미리보기처럼 그 자리에서 막는다.
+🔴 콜백만 `/api/w/{ws}` **밖**에 있다. 돌아올 주소는 Cloud 콘솔의 "승인된 리디렉션 URI" 와 글자까지 같아야 해서
+워크스페이스 id 를 실을 수 없다. 어느 워크스페이스의 연결인지는 **state** 가 안다 — 연결을 시작한 owner 의
+워크스페이스와 사람을 state 에 묶어 두고(`youtube_channel.issue_state`), 돌아온 사람이 그 사람이며 아직 owner 인지 본다.
 """
 
 import urllib.parse
@@ -23,14 +30,18 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
-from . import auth, deps
+from . import deps
 from .deps import connect, submit
+from ..accounts import workspaces
 from ..adapters import youtube as youtube_api
 from ..answers import comments, replies
+from ..db import store
 from ..pipeline import upload, youtube_channel, youtube_stats
 
-# 🔴 접두사·의존성을 두지 않는다(모듈 머리 주석). 스튜디오 라우터에 붙는 순간 둘 다 생긴다.
+# 🔴 접두사·의존성을 두지 않는다(모듈 머리 주석). 붙는 곳의 것을 받는다.
 router = APIRouter()
+owner_router = APIRouter()
+account_router = APIRouter()
 
 
 class YoutubeUploadIn(BaseModel):
@@ -46,19 +57,21 @@ class YoutubeUploadIn(BaseModel):
     privacy: Literal["private", "unlisted", "public"]
 
 
-def _back_home(result: str, reason: str | None = None) -> RedirectResponse:
+def _back_home(result: str, reason: str | None = None, workspace_id: str | None = None) -> RedirectResponse:
     # 홈이 이 값을 읽어 안내를 띄우고 주소에서 지운다(StudioHome). 이유는 짧게 — 주소창에 남는 글이다.
+    # 어느 워크스페이스의 연결이었는지 알면 그 홈으로, 모르면(state 가 틀렸다) 스튜디오 입구로 보낸다.
     query = {"youtube": result}
     if reason:
         query["reason"] = reason[:300]
-    return RedirectResponse(f"/studio?{urllib.parse.urlencode(query)}", status_code=303)
+    home = f"/studio/w/{workspace_id}" if workspace_id else "/studio"
+    return RedirectResponse(f"{home}?{urllib.parse.urlencode(query)}", status_code=303)
 
 
 # ---------------------------------------------------------------- 채널 연결
 
 @router.get("/youtube")
 def youtube_state() -> dict:
-    """연결 상태. 🔴 refresh token 은 싣지 않는다 — 보기 전용도 읽는 응답이다."""
+    """연결 상태. 🔴 refresh token 은 싣지 않는다 — viewer 도 읽는 응답이다."""
     with connect() as conn:
         found = youtube_channel.channel(conn)
     return {
@@ -68,43 +81,58 @@ def youtube_state() -> dict:
     }
 
 
-@router.post("/youtube/connect")
+@owner_router.post("/youtube/connect")
 def youtube_connect(request: Request) -> dict:
-    """동의 화면 주소를 돌려준다. 화면이 그 주소로 이동한다."""
+    """동의 화면 주소를 돌려준다. 화면이 그 주소로 이동한다. owner 만 부른다(관리 라우터)."""
+    who = deps.principal(request)
     try:
-        return {"url": youtube_channel.start(deps.cfg, request.url.hostname)}
+        return {"url": youtube_channel.start(deps.cfg, request.url.hostname, who.workspace_id, who.user_id)}
     except youtube_channel.ChannelError as exc:
         raise HTTPException(400, str(exc)) from exc
 
 
-@router.get("/youtube/callback")
+@owner_router.delete("/youtube")
+def youtube_disconnect() -> dict:
+    """연결을 끊는다. 올린 기록은 남는다(`youtube_channel.disconnect`). owner 만 부른다(관리 라우터)."""
+    with connect() as conn:
+        return youtube_channel.disconnect(conn)
+
+
+@account_router.get("/youtube/callback")
 def youtube_callback(
     request: Request, state: str | None = None, code: str | None = None, error: str | None = None,
 ) -> RedirectResponse:
-    """Google 이 돌려보내는 자리. 결과는 홈으로 넘겨 안내한다 — JSON 을 그대로 띄우면 사람이 갈 곳을 잃는다."""
-    if not youtube_channel.take_state(state):
+    """Google 이 돌려보내는 자리. 결과는 홈으로 넘겨 안내한다 — JSON 을 그대로 띄우면 사람이 갈 곳을 잃는다.
+
+    🔴 **state 를 먼저** 본다(한 번 쓰고 버림 · CSRF). 틀리면 무엇도 하지 않고 스튜디오 입구로 보낸다. 그다음에
+    "돌아온 사람이 시작한 사람인가 · 아직 그 워크스페이스의 owner 인가" 를 본다 — state 는 owner 만 부르는 POST 에서만
+    나오므로 이중 울타리다(동의 화면에 머무는 10분 사이에 owner 에서 내려갔을 수 있다).
+    """
+    started = youtube_channel.take_state(state)
+    if started is None:
         return _back_home("failed", "연결 요청이 만료됐거나 이 서버가 만든 것이 아닙니다. 다시 연결하세요")
-    if deps.current_role(request) != auth.ADMIN:
-        raise HTTPException(403, "보기 전용에서는 채널을 연결할 수 없습니다")
+    workspace_id, user_id = started
+    who = deps.principal(request)
+    if who.user_id != user_id:
+        return _back_home("failed", "연결을 시작한 계정으로 로그인해 다시 연결하세요")
+    with connect() as conn:
+        role = workspaces.role_of(conn, workspace_id, who.user_id)
+    if role != workspaces.OWNER:
+        raise HTTPException(403, "이 워크스페이스의 owner 만 채널을 연결할 수 있습니다")
     if error:
         # access_denied — 동의 화면에서 [취소] 를 눌렀다.
-        return _back_home("denied", error)
+        return _back_home("denied", error, workspace_id)
     if not code:
-        return _back_home("failed", "Google 이 code 를 주지 않았습니다")
-    with connect() as conn:
+        return _back_home("failed", "Google 이 code 를 주지 않았습니다", workspace_id)
+    # 🔴 이 요청은 계정 라우터로 들어와 워크스페이스가 없다. state 가 말한 워크스페이스로 들어가서 저장한다 —
+    # 위에서 이 사람이 그곳의 owner 임을 확인한 뒤다.
+    with store.use_workspace(workspace_id), connect() as conn:
         try:
             youtube_channel.finish(conn, deps.cfg, code)
         except youtube_channel.ChannelError as exc:
-            return _back_home("failed", str(exc))
+            return _back_home("failed", str(exc), workspace_id)
         conn.commit()
-    return _back_home("connected")
-
-
-@router.delete("/youtube")
-def youtube_disconnect() -> dict:
-    """연결을 끊는다. 올린 기록은 남는다(`youtube_channel.disconnect`)."""
-    with connect() as conn:
-        return youtube_channel.disconnect(conn)
+    return _back_home("connected", workspace_id=workspace_id)
 
 
 # ---------------------------------------------------------------- 업로드

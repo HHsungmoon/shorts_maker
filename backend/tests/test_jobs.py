@@ -72,5 +72,47 @@ class ExclusiveSubmitTest(unittest.TestCase):
         self.assertIsNotNone(self.queue.submit("render", "4", lambda: None))
 
 
+class WorkspaceTagTest(unittest.TestCase):
+    """잡은 메모리에 있어 행 수준 보안이 닿지 않는다 — 누가 띄웠는지를 잡이 들고 있고 목록이 그것으로 가른다(2026-11-30)."""
+
+    def setUp(self):
+        self.queue = jobs.JobQueue()
+
+    def _finish(self, job: jobs.Job) -> None:
+        deadline = time.time() + 5
+        while job.status not in ("DONE", "FAILED") and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(job.status, "DONE")
+
+    def test_a_job_remembers_who_submitted_it(self):
+        job = self.queue.submit("render", "1", lambda: None, workspace_id="ws-a")
+        self.assertEqual(job.workspace_id, "ws-a")
+        self.assertIsNone(self.queue.submit("probe", "-", lambda: None, exclusive=False).workspace_id)
+
+    def test_the_listing_can_be_narrowed_to_one_workspace(self):
+        mine = self.queue.submit("render", "1", lambda: None, workspace_id="ws-a")
+        self._finish(mine)
+        theirs = self.queue.submit("render", "2", lambda: None, workspace_id="ws-b")
+        self._finish(theirs)
+        self.assertEqual([j.id for j in self.queue.recent(workspace_id="ws-a")], [mine.id])
+        self.assertEqual([j.id for j in self.queue.recent(workspace_id="ws-b")], [theirs.id])
+        self.assertEqual(self.queue.recent(workspace_id="ws-c"), [])
+        # 안 주면 전부다 — 기동 때의 정리 같은 서버 쪽 코드가 쓴다.
+        self.assertEqual({j.id for j in self.queue.recent()}, {mine.id, theirs.id})
+
+    def test_the_workspace_is_not_part_of_what_the_screen_gets(self):
+        # 🔴 `as_dict` 는 응답으로 나간다. 워크스페이스 id 는 걸러 내는 데만 쓰는 값이다.
+        job = self.queue.submit("render", "1", lambda: None, workspace_id="ws-a")
+        self.assertNotIn("ws-a", str(job.as_dict()))
+
+    def test_the_one_worker_is_still_shared_across_workspaces(self):
+        # 워커는 서버에 하나다 — 다른 워크스페이스의 잡이 도는 동안에도 새 잡은 거절된다(5단계 · 결정 13 에서 문구를 가린다).
+        release = threading.Event()
+        self.addCleanup(release.set)
+        self.queue.submit("stt", "3", lambda: release.wait(5), workspace_id="ws-a")
+        with self.assertRaises(jobs.Busy):
+            self.queue.submit("render", "4", lambda: None, workspace_id="ws-b")
+
+
 if __name__ == "__main__":
     unittest.main()
