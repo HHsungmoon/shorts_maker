@@ -38,7 +38,7 @@ function Card({ children }: { children: React.ReactNode }) {
 }
 
 export function InvitePage() {
-	const { status, user, workspaces, refresh, signOut } = useAuth();
+	const { status, user, refresh, signOut } = useAuth();
 	const navigate = useNavigate();
 	const token = useLinkToken();
 	const [preview, setPreview] = useState<InvitePreview | null>(null);
@@ -76,10 +76,14 @@ export function InvitePage() {
 	// 계정이 없거나 로그인하지 않았다 — 가입(초대가 가입 문을 연다)이나 로그인을 먼저 한다.
 	// 초대 토큰으로 가입하면 서버가 그 워크스페이스에 바로 넣는다(signup.register).
 	if (status !== "in") {
-		return <LoginPage invite={{ token, preview }} />;
+		return (
+			<LoginPage
+				invite={{ token, preview }}
+				// 초대로 가입하면 서버가 이미 그 워크스페이스에 넣었다 — 수락을 다시 묻지 않고 들여보낸다.
+				onJoined={(workspaceId) => navigate(`/studio/w/${workspaceId}`, { replace: true })}
+			/>
+		);
 	}
-	// 방금 이 초대로 가입했으면 이미 멤버다 — 수락을 다시 묻지 않고 들여보낸다.
-	const joined = workspaces.find((w) => w.name === preview.workspace && w.role === preview.role);
 
 	async function accept() {
 		setBusy(true);
@@ -104,11 +108,7 @@ export function InvitePage() {
 				{user?.guest ? "둘러보기로는 수락할 수 없습니다. 로그아웃한 뒤 가입하거나 로그인하세요." : `${user?.name} 계정으로 들어갑니다.`}
 			</p>
 			{error && <p className="login__error">{error}</p>}
-			{joined && workspaces.length === 1 ? (
-				<Link to={`/studio/w/${joined.id}`} replace className="button button--primary">
-					들어가기
-				</Link>
-			) : user?.guest ? (
+			{user?.guest ? (
 				<button type="button" className="button button--primary" onClick={() => void signOut()}>
 					로그아웃
 				</button>
@@ -126,7 +126,7 @@ export function InvitePage() {
 
 export function ResetPage() {
 	const token = useLinkToken();
-	const { signOut, status } = useAuth();
+	const { refresh } = useAuth();
 	const [password, setPassword] = useState("");
 	const [error, setError] = useState<string | null>(
 		token ? null : "재설정 링크가 온전하지 않습니다. 받은 링크를 통째로 다시 열어 주세요.",
@@ -140,11 +140,10 @@ export function ResetPage() {
 		setError(null);
 		try {
 			await resetPassword(token, password);
-			// 서버가 그 계정의 세션을 전부 끊었다. 이 브라우저가 로그인돼 있었으면 화면도 맞춘다.
-			if (status === "in") {
-				await signOut();
-			}
 			setDone(true);
+			// 서버가 **그 계정의** 세션을 전부 끊었다. 이 브라우저가 그 계정으로 로그인돼 있었으면 이제 로그아웃 상태다 —
+			// 여기서 로그아웃을 부르지 않고 "나" 를 다시 읽는다. 링크가 다른 계정의 것이었으면 이 브라우저는 그대로 남는다.
+			await refresh().catch(() => undefined);
 		} catch (e: unknown) {
 			setError(e instanceof Error ? e.message : String(e));
 			setPassword("");

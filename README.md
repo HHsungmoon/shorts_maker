@@ -68,7 +68,7 @@ brew install uv ffmpeg node
 docker compose up -d db                      # DB 만
 cd backend && uv sync --extra stt
 uv run sm doctor
-uv run sm serve                              # 127.0.0.1:8100. 비밀번호가 비어 있으면 무인증 로컬 모드
+uv run sm serve                              # 127.0.0.1:8100. 로그인 없는 모드는 없다 — 계정은 `uv run sm user create` 로 만든다
 ```
 
 호스트 실행과 컨테이너는 **같은 DB**(`db` 컨테이너의 `shorts`)를 본다. 산출물 폴더만 다르다 — 호스트는

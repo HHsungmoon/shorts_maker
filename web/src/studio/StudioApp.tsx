@@ -6,6 +6,7 @@ import { DeniedToast } from "./components/DeniedToast";
 import { InvitePage, ResetPage } from "./LinkPages";
 import { LoginPage } from "./LoginPage";
 import { PromptsPage } from "./PromptsPage";
+import { SettingsPage } from "./SettingsPage";
 import { SourcePage } from "./SourcePage";
 import { StudioHome } from "./StudioHome";
 import { PRODUCT_NAME } from "../shared/brand";
@@ -134,6 +135,8 @@ function WorkspaceScope() {
 			    쪽이 자식을 직접 그려야 한다. 그래서 여기는 `/*` 로 뒤를 열어만 준다. */}
 			{/* 워크스페이스 전체에 걸리는 설정이라 영상 페이지 안이 아니라 홈과 같은 높이에 둔다. */}
 			<Route path="prompts" element={<PromptsPage />} />
+			{/* 내 계정과 이 워크스페이스(멤버 · 초대). 워크스페이스 안에 두는 이유: 멤버 · 초대가 "어느 워크스페이스의" 것이다. */}
+			<Route path="settings" element={<SettingsPage />} />
 			<Route path="sources/:sourceId/*" element={<SourcePage />} />
 			<Route path="*" element={<p className="state">없는 페이지입니다.</p>} />
 		</Routes>

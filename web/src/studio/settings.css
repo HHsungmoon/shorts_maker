@@ -1,0 +1,146 @@
+/* 설정 화면 — 내 계정 · 이 워크스페이스 · 멤버 · 초대.
+ *
+ * 폼이 주인공인 화면이라 폭을 좁게 묶는다. 넓은 화면에서 이름 칸과 [저장] 이 양 끝으로 벌어지면 둘이 한 줄이라는
+ * 것이 안 보인다. */
+
+.st-body {
+	max-width: 760px;
+}
+
+.st-section {
+	padding: 18px 20px;
+	margin-bottom: 14px;
+}
+
+.st-section__title {
+	margin: 0 0 4px;
+	font-size: 17px;
+}
+
+.st-section__hint {
+	margin: 0 0 12px;
+}
+
+.st-form {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	margin-top: 10px;
+}
+
+/* 이름표 · 값 · 버튼이 한 줄. 이름표 폭을 고정해 줄마다 값의 왼쪽이 맞는다. */
+.st-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
+.st-row__label {
+	flex: 0 0 104px;
+	color: var(--text-muted);
+	font-size: 15px;
+}
+
+.st-input {
+	flex: 1 1 200px;
+	max-width: 320px;
+}
+
+.st-select {
+	height: 32px;
+	padding: 0 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--surface);
+	color: inherit;
+	font: inherit;
+	font-size: 15px;
+}
+
+/* 됐다 · 안 됐다. 누른 버튼 바로 아래에 뜬다. */
+.st-result {
+	margin: 4px 0 0;
+	font-size: 15px;
+	color: var(--text-muted);
+}
+
+.st-result--error {
+	color: var(--danger);
+}
+
+.st-list {
+	list-style: none;
+	margin: 10px 0;
+	padding: 0;
+	border-top: 1px solid var(--border);
+}
+
+.st-list__row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	padding: 9px 0;
+	border-bottom: 1px solid var(--border);
+}
+
+/* 끝난 초대(썼다 · 거뒀다 · 만료). 기록으로 남기되 살아 있는 것과 구별한다. */
+.st-list__row--over {
+	opacity: 0.6;
+}
+
+.st-list__main {
+	flex: 1 1 260px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.st-me {
+	margin-left: 6px;
+}
+
+/* 되돌리기 어려운 것(나가기)은 구역의 맨 아래에 따로 둔다. */
+.st-danger {
+	margin-top: 14px;
+	padding-top: 12px;
+	border-top: 1px solid var(--border);
+}
+
+/* 방금 만든 초대 링크. 한 번만 보이는 값이라 눈에 띄게 둔다. */
+.st-link {
+	margin: 12px 0;
+	padding: 12px;
+	border: 1px solid var(--warn-line);
+	border-radius: var(--radius);
+	background: var(--warn-bg);
+	color: var(--warn-ink);
+}
+
+.st-link__note {
+	margin: 0 0 8px;
+	font-size: 15px;
+}
+
+.st-link__row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.st-link__input {
+	flex: 1 1 260px;
+	min-width: 0;
+	font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+	font-size: 13px;
+}
+
+@media (max-width: 640px) {
+	.st-row__label {
+		flex-basis: 100%;
+	}
+
+	.st-input {
+		max-width: none;
+	}
+}

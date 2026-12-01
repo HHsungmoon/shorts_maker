@@ -32,6 +32,8 @@ export interface AuthState {
 	signup: SignupMode;
 	/** [둘러보기] 버튼을 띄울까. `/auth/me` 만 준다 — 로그인 · 가입 응답에는 없다. */
 	guestAvailable?: boolean;
+	/** 가입 응답에만 온다 — 방금 들어간 워크스페이스(초대받은 곳, 초대가 없었으면 자동으로 생긴 곳). */
+	workspace?: Membership;
 }
 
 export interface InvitePreview {
@@ -81,4 +83,101 @@ export function resetPassword(token: string, password: string): Promise<{ ok: bo
 
 export function createWorkspace(name: string): Promise<Membership> {
 	return request<Membership>("/api/me/workspaces", { method: "POST", body: { name } });
+}
+
+// ---------------------------------------------------------------- 설정 화면 — 내 계정(`/api/me/**`)
+
+/** 로그인된 기기 하나. 🔴 토큰도 해시도 없다 — `id` 는 끊을 때 쓰는 이름일 뿐이다. */
+export interface DeviceSession {
+	id: string;
+	created_at: string;
+	last_seen_at: string;
+	expires_at: string;
+	/** 지금 이 브라우저의 세션. */
+	current: boolean;
+}
+
+export function renameMe(name: string): Promise<Me> {
+	return request<Me>("/api/me", { method: "PATCH", body: { name } });
+}
+
+/** 비밀번호를 바꾼다. 서버가 **다른 기기의 세션을 끊는다** — 이 기기는 남는다. 지금 비밀번호가 틀리면 403 이다. */
+export function changePassword(current: string, next: string): Promise<{ ok: boolean; endedSessions: number }> {
+	return request("/api/me/password", { method: "POST", body: { current, new: next }, quietForbidden: true });
+}
+
+export function fetchSessions(): Promise<DeviceSession[]> {
+	return request<DeviceSession[]>("/api/me/sessions");
+}
+
+export function endSession(id: string): Promise<{ ok: boolean }> {
+	return request(`/api/me/sessions/${id}`, { method: "DELETE" });
+}
+
+export function endOtherSessions(): Promise<{ ok: boolean; endedSessions: number }> {
+	return request("/api/me/sessions", { method: "DELETE" });
+}
+
+/** 나간다. 계정은 남고 소속만 사라진다. 마지막 소유자는 나갈 수 없다(409). */
+export function leaveWorkspace(id: string): Promise<{ ok: boolean }> {
+	return request(`/api/me/workspaces/${id}`, { method: "DELETE" });
+}
+
+// ---------------------------------------------------------------- 설정 화면 — 워크스페이스 관리(`/api/w/<id>/admin/**`, 소유자만)
+// 주소의 워크스페이스는 `request()` 가 붙인다(shared/workspace.ts). 소유자가 아니면 서버가 403 이다 — 읽기도.
+
+export interface Member {
+	user_id: string;
+	name: string;
+	/** 🔴 소유자 전용 응답에만 실린다. 둘러보기 계정은 이메일이 없다. */
+	email: string | null;
+	guest: boolean;
+	role: WorkspaceRole;
+	joined_at: string;
+}
+
+export interface Invite {
+	id: string;
+	role: WorkspaceRole;
+	expires_at: string;
+	max_uses: number;
+	used_count: number;
+	revoked_at: string | null;
+	created_at: string;
+	created_by_name?: string | null;
+	/** 지금 쓸 수 있나(안 거뒀고 · 안 끝났고 · 덜 썼다). 목록에만 온다. */
+	usable?: boolean;
+}
+
+/** 방금 만든 초대. 🔴 `token` 은 이 응답에만 있다 — 목록에는 없고 서버에도 해시만 남는다. */
+export interface CreatedInvite extends Invite {
+	token: string;
+}
+
+export function renameWorkspace(name: string): Promise<{ id: string; name: string }> {
+	return request("/api/admin/workspace", { method: "PATCH", body: { name } });
+}
+
+export function fetchMembers(): Promise<Member[]> {
+	return request<Member[]>("/api/admin/members");
+}
+
+export function setMemberRole(userId: string, role: WorkspaceRole): Promise<{ ok: boolean }> {
+	return request(`/api/admin/members/${userId}`, { method: "PATCH", body: { role } });
+}
+
+export function removeMember(userId: string): Promise<{ ok: boolean }> {
+	return request(`/api/admin/members/${userId}`, { method: "DELETE" });
+}
+
+export function fetchInvites(): Promise<Invite[]> {
+	return request<Invite[]>("/api/admin/invites");
+}
+
+export function createInvite(role: "editor" | "viewer", days: number): Promise<CreatedInvite> {
+	return request<CreatedInvite>("/api/admin/invites", { method: "POST", body: { role, days } });
+}
+
+export function revokeInvite(id: string): Promise<{ ok: boolean }> {
+	return request(`/api/admin/invites/${id}`, { method: "DELETE" });
 }

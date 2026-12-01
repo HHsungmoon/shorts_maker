@@ -78,11 +78,25 @@ export function StudioBrand({ onGuide }: { onGuide?: () => void }) {
 							{workspace.name}
 						</span>
 					))}
-				{user && (
-					<span className="sm-bar__user" title={user.email ?? undefined}>
-						{user.guest ? "둘러보기" : user.name}
-					</span>
-				)}
+				{/* 내 이름이 설정으로 가는 문이다(계정 · 멤버 · 초대). 둘러보기 계정은 바꿀 설정이 없어 글자만 둔다.
+				    폰에서는 이름을 숨기고 그림만 남는다(shell.css) — 그때도 이름이 남게 aria-label 을 단다. */}
+				{user &&
+					(user.guest ? (
+						<span className="sm-bar__user">둘러보기</span>
+					) : (
+						<Link
+							to={studioPath("/settings")}
+							className="button button--small sm-bar__settings"
+							aria-label="설정"
+							title="내 계정 · 워크스페이스 설정"
+						>
+							<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+								<circle cx="12" cy="8" r="4" />
+								<path d="M4 21a8 8 0 0 1 16 0" />
+							</svg>
+							<span className="sm-bar__user">{user.name}</span>
+						</Link>
+					))}
 				<button type="button" className="button button--small" onClick={signOut}>
 					{user?.guest ? "나가기" : "로그아웃"}
 				</button>

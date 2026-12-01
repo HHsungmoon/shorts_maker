@@ -60,7 +60,7 @@ function toHtml(text: string): string {
  * 지금 화면에 맞춰 안내를 시작한다.
  *
  * 🔴 대상이 없는 단계는 `empty` 문구가 있으면 가운데에 그 문구로 띄우고, 없으면 **미리 뺀다**. 같은 화면이라도 상태에 따라 없는 요소가 있다 — 영상이 없으면 카드가,
- * 관리자로 들어오면 "보기 전용" 표시가 없다. driver.js 의 skipMissingElement 로 건너뛰게 하면 진행 표시가
+ * 편집 권한이 있는 멤버(owner · editor)로 들어오면 "보기 전용" 표시가 없다. driver.js 의 skipMissingElement 로 건너뛰게 하면 진행 표시가
  * "3 / 9" 에서 "5 / 9" 로 뛴다. 빼고 세야 숫자가 맞는다.
  */
 function start(steps: GuideStep[]): Driver {

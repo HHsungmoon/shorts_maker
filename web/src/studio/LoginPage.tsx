@@ -14,7 +14,14 @@ export const ROLE_LABEL = { owner: "소유자", editor: "편집자", viewer: "�
  * `invite` 를 주면 초대 링크로 온 사람이다(InvitePage): 가입 코드 없이 가입하고 그 워크스페이스에 들어간다.
  * 로그인 쪽은 그대로다 — 들어온 뒤 InvitePage 가 수락을 묻는다.
  */
-export function LoginPage({ invite }: { invite?: { token: string; preview: InvitePreview } }) {
+export function LoginPage({
+	invite,
+	onJoined,
+}: {
+	invite?: { token: string; preview: InvitePreview };
+	/** 초대로 **가입**해서 그 워크스페이스에 들어갔다. 로그인 쪽은 부르지 않는다 — 그쪽은 들어온 뒤에 수락을 묻는다. */
+	onJoined?: (workspaceId: string) => void;
+}) {
 	const { signIn, signUp, lookAround, signup, guestAvailable } = useAuth();
 	// 가입 문이 닫혀 있으면(invite 모드 · 초대 없이 옴) 가입 화면으로 가는 길을 띄우지 않는다.
 	const canSignUp = invite !== undefined || signup !== "invite";
@@ -44,17 +51,22 @@ export function LoginPage({ invite }: { invite?: { token: string; preview: Invit
 
 	function submit(event: React.FormEvent) {
 		event.preventDefault();
-		void run(() =>
-			mode === "login"
-				? signIn(email, password)
-				: signUp({
-						email,
-						name,
-						password,
-						code: needsCode ? code : undefined,
-						invite: invite?.token,
-					}),
-		);
+		void run(async () => {
+			if (mode === "login") {
+				await signIn(email, password);
+				return;
+			}
+			const joined = await signUp({
+				email,
+				name,
+				password,
+				code: needsCode ? code : undefined,
+				invite: invite?.token,
+			});
+			if (invite && joined) {
+				onJoined?.(joined.id);
+			}
+		});
 	}
 
 	const incomplete =

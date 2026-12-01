@@ -57,7 +57,8 @@ interface AuthValue {
 	refuse: (message?: string) => void;
 	clearDenied: () => void;
 	signIn: (email: string, password: string) => Promise<void>;
-	signUp: (form: { email: string; name: string; password: string; code?: string; invite?: string }) => Promise<void>;
+	/** 가입하고 로그인된 상태가 된다. 들어간 워크스페이스를 돌려준다 — 초대로 온 사람을 그리로 보낸다. */
+	signUp: (form: { email: string; name: string; password: string; code?: string; invite?: string }) => Promise<Membership | null>;
 	lookAround: () => Promise<void>;
 	signOut: () => Promise<void>;
 	/** 소속이 바뀐 뒤(초대 수락 · 워크스페이스 만들기) 서버에서 다시 읽는다. */
@@ -130,7 +131,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 		[apply],
 	);
 	const signUp = useCallback(
-		async (form: Parameters<typeof postSignUp>[0]) => apply(await postSignUp(form)),
+		async (form: Parameters<typeof postSignUp>[0]) => {
+			const state = await postSignUp(form);
+			apply(state);
+			return state.workspace ?? null;
+		},
 		[apply],
 	);
 	const lookAround = useCallback(async () => apply(await postLookAround()), [apply]);

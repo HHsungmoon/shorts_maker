@@ -69,10 +69,16 @@ interface RequestOptions {
 	body?: unknown;
 	/** 파일을 본문 그대로 보낸다(시리즈 배지). Content-Type 은 파일의 것이다 — 서버가 첫 바이트로 다시 확인한다. */
 	file?: Blob;
+	/**
+	 * 403 을 화면 위 토스트로 올리지 않는다 — 부른 폼이 그 자리에서 말한다.
+	 * 권한이 없어서가 아니라 **입력이 틀려서** 오는 403 이 있다("지금 비밀번호가 맞지 않습니다"). 그것까지 토스트로
+	 * 올리면 같은 문장이 폼과 화면 위에 두 번 뜬다. 🔴 권한 거절이 올 수 있는 요청에는 쓰지 않는다 — 거절 경로는 하나다.
+	 */
+	quietForbidden?: boolean;
 }
 
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-	const { method = "GET", body, file } = options;
+	const { method = "GET", body, file, quietForbidden = false } = options;
 
 	// 워크스페이스 안의 API 는 여기서 접두사가 붙는다(shared/workspace.ts) — 호출부는 `/api/sources` 로만 적는다.
 	const response = await fetch(scoped(path), {
@@ -95,7 +101,9 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 
 	if (response.status === 403) {
 		const denied = messageFrom(payload, "이 동작을 할 권한이 없습니다");
-		forbiddenHandler?.(denied);
+		if (!quietForbidden) {
+			forbiddenHandler?.(denied);
+		}
 		throw new ApiError(403, denied);
 	}
 

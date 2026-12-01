@@ -81,10 +81,21 @@
 .sm-bar__user {
 	max-width: 120px;
 	font-size: 14px;
-	opacity: 0.75;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+/* 설정으로 가는 문 — 옆의 [가이드 보기] 와 같은 모양(그림 + 글자)이다. */
+.sm-bar__settings {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	text-decoration: none;
+}
+
+.sm-bar__settings svg {
+	flex-shrink: 0;
 }
 
 .sm-bar__account .button {
