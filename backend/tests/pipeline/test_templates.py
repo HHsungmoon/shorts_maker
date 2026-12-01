@@ -43,6 +43,16 @@ class SeedTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual((608, 900), templates.slot_limits(templates.validate(spec)))
 
+    def test_the_seeds_in_code_are_what_migration_019_put_in(self):
+        # 워크스페이스를 만들 때 넣는 것은 코드의 `SEEDS` 다(2026-11-30). 019 는 그때 있던 DB 에 넣은 기록이다 —
+        # 둘이 어긋나면 옛 워크스페이스와 새 워크스페이스의 기본 템플릿이 다른 모양이 된다.
+        self.assertEqual(dict(templates.SEEDS), seed_specs())
+
+    def test_the_seeds_in_code_pass_their_own_validation(self):
+        for name, spec in templates.SEEDS:
+            with self.subTest(name=name):
+                self.assertEqual((608, 900), templates.slot_limits(templates.validate(spec)))
+
     def test_the_jobsori_layout_lands_where_the_real_short_has_it(self):
         # 잡소리 숏폼 실측(1080×1920): 배지 150–230 · 칸 504–1357. 같은 규칙으로 10px 안팎이어야 한다.
         spec = templates.validate(seed_specs()["잡소리 카드"])

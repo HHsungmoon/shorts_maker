@@ -26,6 +26,32 @@ class TemplateError(ValueError):
     pass
 
 
+def _card(badge_fill: str, badge_color: str, slot_default: int) -> dict:
+    return {
+        "background": "#FFFFFF",
+        "anchor_y": 790,
+        "font": "NanumGothic",
+        "blocks": [
+            {"type": "badge", "height": 80, "gap": 30, "fill": badge_fill, "color": badge_color, "size": 46},
+            {"type": "headline", "size": 70, "line_height": 95, "line_gap": 10, "max_chars": 15, "gap": 40,
+             "lines": [{"color": "#111111"}, {"color": "#FFFFFF", "band": "#111111"}]},
+            {"type": "slot", "min": 608, "max": 900, "default": slot_default, "gap": 40, "subtitle_size": 52},
+            {"type": "credit", "height": 50, "size": 40, "color": "#333333", "text": "출처 : {channel}"},
+        ],
+    }
+
+
+# 새 워크스페이스가 갖고 시작하는 템플릿 둘(이름, spec). 워크스페이스를 만들 때 **복사해** 넣는다
+# (accounts/workspaces.create) — 팀마다 자기 것이라 한 팀이 고쳐도 다른 팀의 모양이 바뀌지 않는다(update_plan D19).
+# 값은 마이그레이션 019 가 넣은 것과 같다: 원티드 숏폼 두 편을 1080×1920 에서 잰 값이고, 덩어리의 가운데를 y 790 에
+# 둔다. 왓츠인 마이 AI 는 칸 608(16:9), 잡소리는 853(약 5:4). 019 는 그때 있던 DB 에 넣은 기록이고, 앞으로 생기는
+# 워크스페이스의 정본은 여기다.
+SEEDS: tuple[tuple[str, dict], ...] = (
+    ("왓츠인 마이 AI 카드", _card("#111111", "#FFFFFF", 608)),
+    ("잡소리 카드", _card("#FFD400", "#111111", 853)),
+)
+
+
 @dataclass(frozen=True)
 class Box:
     """1080×1920 프레임 안의 사각형. y 는 위에서부터."""

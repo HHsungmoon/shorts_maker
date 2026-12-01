@@ -110,8 +110,12 @@ DEFAULTS = {
     # 같은 디렉터리를 보게 기본값을 맞춘다 — 두 실행 방식이 다른 폴더를 보면 "등록했는데 없다"가 된다.
     "SHORTS_SOURCE_DIR": "sources",
     # 세션 수명. 하루 작업을 한 번의 로그인으로 끝내되, 자리를 뜬 브라우저가 무기한
-    # 열려 있지는 않을 만큼으로 잡았다.
+    # 열려 있지는 않을 만큼으로 잡았다. 2026-11-30(계정)부터는 **쓰지 않은 채** 이만큼 지나면 끝난다 —
+    # 쓰는 동안은 만료를 밀고, 처음 로그인에서 30일이 지나면 다시 로그인한다(accounts/sessions.py).
     "SHORTS_SESSION_TTL_HOURS": "12",
+    # 누구에게 가입을 여나(accounts/signup.py). invite = 초대 링크로만 · code = SHORTS_SIGNUP_CODE 를 아는 사람 · open = 누구나.
+    # 🔴 기본이 invite 다. 설정을 빠뜨렸을 때 닫힌 쪽으로 간다 — 가입한 사람은 누구든 운영자의 모델 키와 워커를 쓴다.
+    "SHORTS_SIGNUP_MODE": "invite",
     # 방문자 IP 를 어느 헤더에서 읽나(http/deps.client_ip). 로그인 잠금이 이 값으로 센다.
     #   x-real-ip        — nginx 뒤(NCP 시절). nginx 가 `$remote_addr` 로 덮어쓴다
     #   cf-connecting-ip — Cloudflare Tunnel 뒤(2026-11-15, 집 서버). Cloudflare 가 늘 덮어쓴다
@@ -124,8 +128,19 @@ DEFAULTS = {
     "SHORTS_WEB_DIR": "../web/dist",
 }
 
-# 이 주소에 바인딩하면 외부에서 닿지 않는다 — 인증 없이 띄워도 되는 유일한 경우다.
+# 이 주소에 바인딩하면 외부에서 닿지 않는다. 쿠키의 Secure 기본값이 여기서 갈린다(load).
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+SIGNUP_MODES = ("invite", "code", "open")
+
+
+def _signup_mode(raw: str) -> str:
+    """🔴 오타를 기동 시점에 막는다. 모르는 값을 조용히 기본값으로 바꾸면 "code 로 열었다" 고 믿은 서버가 닫혀 있고,
+    거꾸로 `opne` 같은 오타가 open 으로 읽히는 구현이면 문이 열린다. 둘 다 일어나지 않게 거절한다."""
+    mode = raw.strip().lower()
+    if mode not in SIGNUP_MODES:
+        raise ValueError(f"SHORTS_SIGNUP_MODE 는 {' · '.join(SIGNUP_MODES)} 중 하나여야 합니다: {raw!r}")
+    return mode
 
 # 🔴 X-Forwarded-For 는 넣지 않는다. 앞단(nginx·Cloudflare)이 클라이언트가 보낸 값 **뒤에 덧붙이는**
 # 헤더라 첫 항목을 아무나 적을 수 있다. 여기 있는 둘은 앞단이 통째로 **덮어쓰는** 헤더다.
@@ -175,9 +190,6 @@ class Config:
     retrieval_min_sim: float
     api_host: str
     api_port: int
-    api_token: str
-    admin_password: str
-    readonly_password: str
     session_ttl_hours: int
     cookie_secure: bool
     web_dir: Path
@@ -205,6 +217,24 @@ class Config:
     youtube_redirect_uri: str = "http://localhost:8100/api/youtube/callback"
     # 방문자 IP 를 읽는 헤더(소문자). 고를 수 있는 값은 CLIENT_IP_HEADERS 뿐이다 — DEFAULTS 주석.
     client_ip_header: str = "x-real-ip"
+    # 가입 문(accounts/signup.py). 🔴 코드는 로그 · 응답에 싣지 않는다. mode 가 code 인데 코드가 짧으면 서버가 뜨지 않는다.
+    signup_mode: str = "invite"
+    signup_code: str = ""
+    # CLI 가 일할 워크스페이스(id). `sm --workspace <id> …` 가 없을 때 읽는다 — 서버(`sm serve`)는 쓰지 않는다:
+    # 요청의 워크스페이스는 주소가 정한다. 비어 있으면 영상을 만지는 CLI 명령이 거절한다(cli/main.py).
+    workspace: str = ""
+
+    @property
+    def public_origin(self) -> str:
+        """사람이 스튜디오를 여는 주소(`https://호스트`). 운영자에게 링크를 찍어 줄 때 쓴다(`sm user reset-link`).
+
+        따로 설정을 두지 않고 유튜브 콜백 주소에서 읽는다 — 그 주소의 호스트가 곧 스튜디오를 여는 호스트여야 하기
+        때문이다(세션 쿠키가 호스트별이라 다르면 연결이 안 된다, `youtube_channel.check_host`).
+        """
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(self.youtube_redirect_uri)
+        return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
 
     # ---- DB 에 저장되는 파일 경로 ------------------------------------------------
     # 🔴 DB 에는 **상대경로**를 넣는다. 원본은 source_dir 기준, 파생물(청크·클립)은 work_dir 기준.
@@ -257,7 +287,7 @@ def load() -> Config:
     api_host = get("SHORTS_API_HOST")
     # 🔴 Secure 쿠키는 https 에서만 저장된다. 로컬(http://127.0.0.1)에 켜면 브라우저가
     # 쿠키를 조용히 버려서 "로그인은 되는데 계속 로그인 화면"이 된다. 그래서 기본값을
-    # 바인딩 주소에서 유도한다 — 루프백이면 끄고, 외부에 열면(=nginx+TLS 뒤) 켠다.
+    # 바인딩 주소에서 유도한다 — 루프백이면 끄고, 외부에 열면(=앞단 TLS 뒤) 켠다.
     cookie_secure = os.environ.get("SHORTS_COOKIE_SECURE")
     return Config(
         gemini_api_key=os.environ.get("GEMINI_API_KEY", ""),
@@ -274,10 +304,7 @@ def load() -> Config:
         retrieval_min_sim=float(get("SHORTS_RETRIEVAL_MIN_SIM")),
         api_host=api_host,
         api_port=int(get("SHORTS_API_PORT")),
-        api_token=os.environ.get("SHORTS_API_TOKEN", ""),
-        admin_password=os.environ.get("SHORTS_ADMIN_PASSWORD", ""),
-        readonly_password=os.environ.get("SHORTS_READONLY_PASSWORD", ""),
-        session_ttl_hours=int(get("SHORTS_SESSION_TTL_HOURS")),
+        session_ttl_hours=max(1, int(get("SHORTS_SESSION_TTL_HOURS"))),
         cookie_secure=(
             cookie_secure.strip().lower() in ("1", "true", "yes")
             if cookie_secure
@@ -302,6 +329,9 @@ def load() -> Config:
         youtube_client_secret=os.environ.get("SHORTS_YOUTUBE_CLIENT_SECRET", "").strip(),
         youtube_redirect_uri=get("SHORTS_YOUTUBE_REDIRECT_URI").strip(),
         client_ip_header=_client_ip_header(get("SHORTS_CLIENT_IP_HEADER")),
+        signup_mode=_signup_mode(get("SHORTS_SIGNUP_MODE")),
+        signup_code=os.environ.get("SHORTS_SIGNUP_CODE", "").strip(),
+        workspace=os.environ.get("SHORTS_WORKSPACE", "").strip(),
     )
 
 
