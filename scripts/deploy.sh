@@ -26,11 +26,13 @@ main() {
 		exit 1
 	fi
 
-	# 🔴 컨테이너는 0.0.0.0 에 바인딩한다. 비밀번호가 없으면 무인증 인스턴스가 되므로 앱이
-	# 기동을 거부하는데, 그 실패를 배포 로그 한복판에서 보는 것보다 여기서 먼저 알려준다.
-	if ! grep -q '^SHORTS_ADMIN_PASSWORD=.\+' backend/.env; then
-		echo "error: SHORTS_ADMIN_PASSWORD is empty in backend/.env — the service refuses to start without it" >&2
-		echo "       openssl rand -base64 24" >&2
+	# 🔴 가입 문이 code 인데 코드가 8자 미만이면 앱이 기동을 거부한다(http/server.check_binding) — 빈 코드는
+	# 빈 입력과 같아 누구나 가입한다. 그 실패를 배포 로그 한복판에서 보는 것보다 여기서 먼저 알려준다.
+	# (2026-11-30 까지는 SHORTS_ADMIN_PASSWORD 를 봤다. 계정으로 바뀌어 그 키는 읽지 않는다.)
+	if grep -q '^SHORTS_SIGNUP_MODE=code[[:space:]]*$' backend/.env \
+		&& ! grep -q '^SHORTS_SIGNUP_CODE=.\{8,\}' backend/.env; then
+		echo "error: SHORTS_SIGNUP_MODE=code but SHORTS_SIGNUP_CODE is shorter than 8 characters in backend/.env" >&2
+		echo "       openssl rand -hex 8" >&2
 		exit 1
 	fi
 

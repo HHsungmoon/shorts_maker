@@ -16,14 +16,25 @@ data/      평가용 질문 세트(questions.json)
 
 ```sh
 brew install --cask docker           # Docker Desktop
-cp backend/.env.example backend/.env # GEMINI_API_KEY, SHORTS_ADMIN_PASSWORD, POSTGRES_PASSWORD 를 채운다
+cp backend/.env.example backend/.env # GEMINI_API_KEY, POSTGRES_PASSWORD 를 채운다
 docker compose up -d --build         # 첫 빌드는 몇 분 걸린다 (whisper 모델 464MB 포함)
 open http://127.0.0.1:8100
 ```
 
-🔴 `SHORTS_ADMIN_PASSWORD` 와 `POSTGRES_PASSWORD` 는 **필수**다. 앞은 컨테이너가 0.0.0.0 에 바인딩하므로
-비어 있으면 기동을 거부하고, 뒤는 `db` 컨테이너가 계정을 만들 때 쓴다(`docker compose logs` 에 이유가 찍힌다).
+🔴 `POSTGRES_PASSWORD` 는 **필수**다. `db` 컨테이너가 계정을 만들 때 쓴다(`docker compose logs` 에 이유가 찍힌다).
 스키마는 앱이 뜰 때 `db/migrations/` 를 순서대로 적용한다 — 따로 할 일이 없다.
+
+로그인은 **계정**(이메일 + 비밀번호)이다. 로그인 없는 모드가 없고 가입 문은 기본이 닫혀 있어서(`SHORTS_SIGNUP_MODE=invite`)
+첫 계정은 CLI 로 만든다:
+
+```sh
+docker compose exec shorts sm user create me@example.com --name 이름  # 비밀번호를 물어본다
+docker compose exec shorts sm workspace list                           # 기본 워크스페이스의 id
+docker compose exec shorts sm member add <id> me@example.com owner     # 그곳의 owner 로 세운다
+```
+
+그 뒤의 사람은 owner 가 화면에서 만든 초대 링크로 들어온다. 영상을 만지는 CLI 명령은 워크스페이스를 받아야 돈다 —
+`sm --workspace <id> source list` 처럼 적거나 `backend/.env` 에 `SHORTS_WORKSPACE=<id>` 를 둔다.
 
 ```sh
 docker compose logs -f shorts                 # 로그

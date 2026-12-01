@@ -17,7 +17,7 @@ node_modules/
 web/dist/
 
 # --- 공통 ---
-# 🔴 시크릿(GEMINI_API_KEY·SHORTS_ADMIN_PASSWORD)이 들어간다. 절대 커밋하지 않는다.
+# 🔴 시크릿(GEMINI_API_KEY·POSTGRES_PASSWORD·SHORTS_SIGNUP_CODE)이 들어간다. 절대 커밋하지 않는다.
 .env
 .env.local
 .DS_Store

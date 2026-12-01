@@ -62,8 +62,8 @@ COPY --from=web /web/dist /app/web
 # CLI 를 컨테이너 안에서 쓰는 게 기본 경로라(README) 이미지에 있어야 한다. 몇 KB 다.
 COPY data/questions.json /app/data/questions.json
 
-# 🔴 컨테이너에서는 호스트(nginx)가 붙어야 하므로 루프백으로는 안 된다.
-# 루프백이 아닌 주소에 바인딩하려면 SHORTS_ADMIN_PASSWORD 가 있어야 기동된다(api.check_binding).
+# 🔴 컨테이너에서는 호스트(앞단)가 붙어야 하므로 루프백으로는 안 된다.
+# 로그인 없는 모드가 없다(2026-11-30) — 계정이 없는 서버에는 아무도 못 들어오고, 첫 계정은 `sm user create` 로 만든다.
 ENV PATH=/opt/venv/bin:$PATH \
     HF_HOME=/opt/hf \
     SHORTS_API_HOST=0.0.0.0 \

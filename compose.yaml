@@ -65,8 +65,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    # 🔴 SHORTS_ADMIN_PASSWORD 와 GEMINI_API_KEY 가 여기서 온다.
-    # 비밀번호가 없으면 컨테이너가 0.0.0.0 에 바인딩하므로 기동을 거부한다.
+    # 🔴 GEMINI_API_KEY · 가입 문 설정(SHORTS_SIGNUP_MODE · SHORTS_SIGNUP_CODE)이 여기서 온다.
+    # 가입 문이 code 인데 코드가 8자 미만이면 기동을 거부한다(http/server.check_binding).
     env_file: ./backend/.env
     # 🔴 env_file 은 .env 의 **모든** 키를 컨테이너에 넣는다. 로컬 .env 에는 호스트용 값
     # (SHORTS_FFMPEG=/opt/homebrew/..., SHORTS_SOURCE_DIR=sources, 폰트 이름)이 있고, 그게 들어오면
