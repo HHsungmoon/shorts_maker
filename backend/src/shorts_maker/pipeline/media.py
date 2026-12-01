@@ -41,15 +41,62 @@ def resolve(cfg: config.Config, name: str) -> Path:
 
 
 def disk_usage(cfg: config.Config) -> dict:
+    """**이 워크스페이스가** 쓰는 양과 서버에 남은 자리.
+
+    🔴 `sourcesBytes` · `workBytes` 는 자기 폴더만 센다. 디스크 전체의 크기와 쓴 양은 싣지 않는다(2026-12-01, update_plan D21) —
+    전체에서 내 것을 빼면 다른 팀이 얼마나 쌓았는지가 나온다. 남은 자리(`freeBytes`)만은 준다: 꽉 차면 누구의 등록이든
+    실패하므로 올리기 전에 알아야 한다. "지금 다른 팀의 잡이 돈다" 를 알리는 것과 같은 선이다 — 함께 쓰는 자원의
+    상태는 알리고, 누가 무엇을 얼마나 인지는 알리지 않는다.
+    """
     cfg.work_dir.mkdir(parents=True, exist_ok=True)
     usage = shutil.disk_usage(cfg.work_dir)
     return {
-        "totalBytes": usage.total,
-        "usedBytes": usage.used,
         "freeBytes": usage.free,
         "sourcesBytes": sum(f.stat().st_size for f in _video_files(cfg)),
         "workBytes": sum(f.stat().st_size for f in cfg.work_dir.rglob("*") if f.is_file()),
     }
+
+
+ADOPTED = ".adopted"
+
+
+def adopt(cfg: config.Config, workspace_id: str | None) -> dict:
+    """워크스페이스 폴더가 생기기 전의 파일(뿌리 바로 아래)을 `workspace_id` 의 폴더로 **한 번** 옮긴다(update_plan D21).
+
+    기동 때 부른다(`server.serve`). 옛 파일은 전부 027 이 만든 "기본 워크스페이스" 의 것이다 — 그때는 워크스페이스가
+    하나였다. DB 의 상대경로는 고치지 않는다: 경로의 기준이 뿌리에서 워크스페이스 폴더로 바뀌었고 파일도 같은
+    만큼 옮겨져서 그대로 맞는다.
+
+    🔴 한 번만이다. 옮긴 뒤 `w/.adopted` 를 남기고, 그것이 있으면 아무것도 하지 않는다 — 없으면 나중에 운영자가
+    뿌리에 올려 둔 파일이 다음 기동 때 조용히 그 워크스페이스로 들어간다.
+    🔴 같은 이름이 이미 있으면 덮지 않고 남긴다(옮긴 수와 남긴 수를 돌려준다). 같은 볼륨 안의 이름 바꾸기라 빠르다.
+    워크스페이스가 아직 하나도 없는 서버(`workspace_id` 가 None)는 옮길 곳이 없다 — 뿌리가 비어 있으면(새 설치)
+    표시만 남기고, 파일이 있으면 그대로 둔 채 다음 기동에 다시 본다.
+    """
+    moved = skipped = 0
+    for root in (cfg.source_root, cfg.work_root):
+        home = root / cfg.WORKSPACE_FOLDER
+        marker = home / ADOPTED
+        if marker.exists() or not root.is_dir():
+            continue
+        if workspace_id is None:
+            if not any(e.name != cfg.WORKSPACE_FOLDER and not e.name.startswith(".") for e in root.iterdir()):
+                home.mkdir(parents=True, exist_ok=True)
+                marker.write_text("\n", encoding="utf-8")
+            continue
+        target = home / str(workspace_id)
+        target.mkdir(parents=True, exist_ok=True)
+        for entry in sorted(root.iterdir()):
+            # 점으로 시작하는 것은 영상이 아니다 — `sources/.gitkeep` 은 레포가 들고 있는 파일이라 옮기면 삭제로 잡힌다.
+            if entry.name == cfg.WORKSPACE_FOLDER or entry.name.startswith("."):
+                continue
+            if (target / entry.name).exists():
+                skipped += 1
+                continue
+            entry.rename(target / entry.name)
+            moved += 1
+        marker.write_text(f"{workspace_id}\n", encoding="utf-8")
+    return {"moved": moved, "skipped": skipped}
 
 
 def _video_files(cfg: config.Config) -> list[Path]:

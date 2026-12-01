@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 from .. import accounts
 from ..accounts import invites, resets, sessions, signup, users, workspaces
 from ..answers import clusters
+from ..pipeline import media
 from . import account, auth, deps, studio
 from . import debug_page as debug_html
 from ..db import store
@@ -332,6 +333,12 @@ def serve() -> None:
         # 클러스터의 IN_PROGRESS 도 같은 이유로 죽은 것이다 — 크리에이터가 다시 [답하기] 를 누를 수 있게 되돌린다.
         clusters.reopen_stuck(conn)
         conn.commit()
+        # 워크스페이스 폴더가 생기기 전의 파일을 가장 오래된 워크스페이스(027 이 만든 "기본 워크스페이스")로 한 번 옮긴다
+        # (update_plan D21). 그때는 워크스페이스가 하나였으므로 옛 파일은 전부 그곳의 것이다.
+        oldest = workspaces.oldest_id(conn)
+    adopted = media.adopt(deps.cfg, oldest)
+    if adopted["moved"] or adopted["skipped"]:
+        print(f"옛 파일을 워크스페이스 폴더로 옮겼다 — {adopted['moved']}개 옮김, {adopted['skipped']}개 남김(같은 이름이 있다)", flush=True)
     if deps.cfg.signup_mode == "open":
         # 막지는 않는다 — 고른 값이다. 다만 로그에 남겨 "왜 모르는 계정이 있나" 를 나중에 설명할 수 있게 한다.
         print("⚠ SHORTS_SIGNUP_MODE=open — 누구나 가입해 이 서버의 모델 키와 잡 워커를 쓴다.", flush=True)

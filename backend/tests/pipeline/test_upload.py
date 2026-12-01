@@ -21,8 +21,8 @@ class UploadTestCase(DbTestCase):
         self.addCleanup(self._tmp.cleanup)
         root = Path(self._tmp.name)
         self.cfg = make_config(root, youtube_client_id="cid", youtube_client_secret="secret")
-        (root / "work" / "clips").mkdir(parents=True)
-        (root / "work" / "clips" / "c1.mp4").write_bytes(b"\x00" * 2048)
+        (self.cfg.work_dir / "clips").mkdir(parents=True)
+        (self.cfg.work_dir / "clips" / "c1.mp4").write_bytes(b"\x00" * 2048)
         source = self.conn.execute(
             "insert into sources (title, content_type, path, fingerprint, status, youtube_id, language)"
             " values ('2026 채용설명회', 'LECTURE', 'a.mp4', 'sha256:a', 'DONE', 'abcDEF12345', 'ko') returning id"

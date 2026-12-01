@@ -226,12 +226,12 @@ def submit(kind: str, target: str, fn) -> dict:
         running = busy.running
         started = datetime.fromisoformat(running.created_at)
         seconds = max(0, int((datetime.now(timezone.utc) - started).total_seconds()))
-        # TODO(5단계 · 결정 13): 다른 워크스페이스의 잡이면 종류와 대상을 가린다("서버가 다른 팀의 작업을 처리 중").
-        # 지금은 그대로 적는다 — 5단계가 끝날 때까지 가입 코드를 나눠 주지 않으므로 남의 팀이 없다.
+        # 🔴 다른 워크스페이스의 잡이면 종류와 대상을 적지 않는다(결정 13-A). 대상에는 영상 번호와 파일 이름이 들어간다.
+        if running.workspace_id == store.current_workspace():
+            what = f"다른 작업이 실행 중입니다 — {running.kind}({running.target}), {seconds}초 경과. "
+        else:
+            what = f"서버가 다른 팀의 작업을 처리하고 있습니다 — {seconds}초 경과. "
         raise HTTPException(
             status_code=409,
-            detail=(
-                f"다른 작업이 실행 중입니다 — {running.kind}({running.target}), {seconds}초 경과. "
-                "한 번에 하나만 돌릴 수 있습니다. 끝난 뒤에 다시 눌러 주세요."
-            ),
+            detail=what + "한 번에 하나만 돌릴 수 있습니다. 끝난 뒤에 다시 눌러 주세요.",
         ) from busy

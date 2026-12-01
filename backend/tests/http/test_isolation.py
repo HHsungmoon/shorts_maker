@@ -11,8 +11,8 @@
   3. 🔴 읽기 응답 어디에도 비밀이 없다 — 비밀번호 해시 · 세션 토큰 · 초대와 재설정 토큰 · refresh token · 설정의 키.
      owner 가 아닌 사람의 응답에는 남의 이메일도 없다.
 
-아직 가르지 않은 것(5단계 · 결정 13 · 14): 디스크의 파일(`{name}` — 원본 폴더 · 글자 층 PNG)과 "지금 도는 잡" 의 내용.
-🔴 그래서 5단계가 끝날 때까지 가입 코드를 나눠 주지 않는다(CLAUDE.md).
+디스크의 파일(`{name}` — 원본 폴더 · 글자 층 PNG)과 "지금 도는 잡" 의 내용은 `tests/http/test_resources.py` 가 본다
+(2026-12-01, update_plan D21 — 파일은 워크스페이스 폴더로 갈리고, 다른 팀의 잡은 내용을 가린다).
 """
 
 import dataclasses
@@ -49,8 +49,8 @@ UUID_VARS = {
     "workspace_id": "test_api_auth.MembershipTest — 멤버가 아니면 404",
 }
 EXEMPT = {
-    # 🔴 파일은 아직 워크스페이스로 갈리지 않았다(5단계 · 결정 14). 원본 폴더와 글자 층 PNG 는 서버에 하나다.
-    "name": "5단계에서 가른다 — 그때 이 줄을 지우고 INT_VARS 처럼 시드를 댄다",
+    # 파일 이름. 원본 폴더와 글자 층 PNG 는 워크스페이스 폴더 안에서만 찾는다(`config.Config.work_dir` · `source_dir`).
+    "name": "test_resources.MediaFolderTest — 남의 폴더의 파일은 없는 파일과 같은 응답이다",
     "job_id": "잡은 DB 가 아니라 메모리에 있다 — 아래 JobTest 가 본다",
 }
 
@@ -72,10 +72,12 @@ def seed(url: str, workspace_id: str, n: int, label: str, cfg=None) -> None:
         "badge": f"badges/series{n}-seed.png",           # http/layouts.py put_badge
     }
     if cfg is not None:
-        for kind, name in files.items():
-            path = (cfg.source_dir if kind == "source" else cfg.work_dir) / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(f"{label}의 파일({kind})".encode())
+        # 🔴 그 워크스페이스의 폴더에 심는다 — `cfg.source_dir` · `work_dir` 는 지금 워크스페이스의 폴더다.
+        with store.use_workspace(workspace_id):
+            for kind, name in files.items():
+                path = (cfg.source_dir if kind == "source" else cfg.work_dir) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(f"{label}의 파일({kind})".encode())
     with store.use_workspace(workspace_id), store.connect(url) as conn:
         conn.execute(
             "insert into sources (id, title, content_type, path, fingerprint, status, youtube_id)"

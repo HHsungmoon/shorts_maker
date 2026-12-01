@@ -55,8 +55,8 @@ router.include_router(workspace_admin.router)  # owner 전용(`/admin/**`) — �
 def status() -> dict:
     with connect() as conn:
         version = store.applied_version(conn)
-    # TODO(5단계 · 결정 13): 다른 워크스페이스의 잡이면 내용(종류 · 대상)을 가린다. 워커가 서버에 하나라 "지금
-    # 무엇인가 돌고 있다" 는 모든 워크스페이스가 알아야 하지만(버튼을 미리 잠근다) 무엇인지는 그 팀의 것이다.
+    # 🔴 다른 워크스페이스의 잡이면 내용(종류 · 대상)을 가린다(결정 13-A, `jobs.Job.seen_from`). 워커가 서버에 하나라
+    # "지금 무엇인가 돌고 있다" 는 모든 워크스페이스가 알아야 하지만 무엇인지는 그 팀의 것이다.
     active = deps.queue.active()
     return {
         "ok": True,
@@ -66,7 +66,7 @@ def status() -> dict:
         "geminiModel": deps.cfg.gemini_model,
         "whisperModel": deps.cfg.whisper_model,
         "languages": stt.LANGUAGES,
-        "activeJob": active.as_dict() if active else None,
+        "activeJob": active.seen_from(store.current_workspace()) if active else None,
     }
 
 

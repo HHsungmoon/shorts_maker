@@ -112,9 +112,11 @@ def make_config(root: Path, **overrides) -> config.Config:
         # CLI 가 일할 곳 — 이 테스트의 워크스페이스(reset_db 가 방금 넣었다). 없으면 영상 명령이 거절한다.
         workspace=store.current_workspace() or "",
         database_url=TEST_URL,
-        work_dir=root / "work",
-        source_dir=root / "sources",
+        work_root=root / "work",
+        source_root=root / "sources",
     )
+    # 🔴 `cfg.work_dir` · `cfg.source_dir` 는 **지금 워크스페이스의 폴더**다(`<뿌리>/w/<id>`, update_plan D21).
+    # 만들어 두지 않는다 — 쓰는 테스트가 `mkdir(parents=True)` 로 만든다(앱 코드도 쓰기 전에 만든다).
     return dataclasses.replace(base, **overrides)
 
 

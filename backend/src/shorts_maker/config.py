@@ -200,8 +200,10 @@ class Config:
     usd_krw: float
     # postgresql://user:pass@host:port/dbname. 🔴 로그에 찍지 않는다 — 비밀번호가 들어 있다.
     database_url: str
-    work_dir: Path
-    source_dir: Path
+    # 🔴 파일의 **뿌리**다(2026-12-01, update_plan D21). 코드는 이것을 직접 쓰지 않고 아래의 `work_dir` · `source_dir`
+    # (지금 워크스페이스의 폴더)를 쓴다. 뿌리를 쓰는 곳은 `sm doctor` 와 옛 파일 옮기기(`pipeline/media.adopt`)뿐이다.
+    work_root: Path
+    source_root: Path
     # 🔴 기본값이 있는 필드라 맨 뒤다(dataclass 규칙). 서버만 이 값을 쓴다 — CLI·테스트는 기본 8.
     db_pool_max: int = 8
     # Jev. 기본값을 두는 이유는 위와 같다(dataclass 규칙) — 값은 load() 가 늘 채운다.
@@ -235,6 +237,33 @@ class Config:
 
         parts = urlsplit(self.youtube_redirect_uri)
         return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
+
+    # ---- 워크스페이스의 폴더 ------------------------------------------------------
+    # 🔴 파일은 행 수준 보안이 닿지 않는다. 그래서 **폴더로 가른다**: 원본은 `<source_root>/w/<워크스페이스>/`,
+    # 산출물은 `<work_root>/w/<워크스페이스>/`. 경로를 짓는 코드(30여 곳)와 경로를 가두는 검사(`media.resolve` ·
+    # `ingest.resolve_source_path` · `media.remove_files`)가 전부 `cfg.work_dir` · `cfg.source_dir` 를 읽으므로,
+    # 이 둘이 워크스페이스의 폴더를 돌려주면 나열 · 등록 · 삭제 · 용량이 한꺼번에 그 폴더 안으로 닫힌다.
+    # DB 의 상대경로는 **이 폴더 기준**이다 — 그래서 남의 폴더를 가리키는 행을 만들 수 없고, 옛 행도 그대로 읽힌다.
+    # 🔴 워크스페이스 없이 부르면 거절한다. 조용히 뿌리를 돌려주면 그 코드는 모든 워크스페이스의 파일을 본다.
+    WORKSPACE_FOLDER = "w"
+
+    def _home(self, root: Path) -> Path:
+        from .db import store  # 순환 import 를 피한다 — store 가 config 를 읽지는 않지만 층은 config 가 아래다
+
+        workspace_id = store.current_workspace()
+        if not workspace_id:
+            raise RuntimeError("워크스페이스 없이 파일 경로를 짓지 않는다 — store.use_workspace 안에서 부른다")
+        return root / self.WORKSPACE_FOLDER / str(workspace_id)
+
+    @property
+    def work_dir(self) -> Path:
+        """지금 워크스페이스의 산출물 폴더."""
+        return self._home(self.work_root)
+
+    @property
+    def source_dir(self) -> Path:
+        """지금 워크스페이스의 원본 폴더."""
+        return self._home(self.source_root)
 
     # ---- DB 에 저장되는 파일 경로 ------------------------------------------------
     # 🔴 DB 에는 **상대경로**를 넣는다. 원본은 source_dir 기준, 파생물(청크·클립)은 work_dir 기준.
@@ -318,8 +347,8 @@ def load() -> Config:
         usd_krw=float(get("SHORTS_USD_KRW")),
         database_url=database_url_from_env(get),
         db_pool_max=max(1, int(get("SHORTS_DB_POOL_MAX"))),
-        work_dir=_resolve(get("SHORTS_WORK_DIR")),
-        source_dir=_resolve(get("SHORTS_SOURCE_DIR")),
+        work_root=_resolve(get("SHORTS_WORK_DIR")),
+        source_root=_resolve(get("SHORTS_SOURCE_DIR")),
         answer_engine=_engine(get("SHORTS_ANSWER_ENGINE")),
         jev_api_key=os.environ.get("JEV_API_KEY", ""),
         jev_model=get("SHORTS_JEV_MODEL"),

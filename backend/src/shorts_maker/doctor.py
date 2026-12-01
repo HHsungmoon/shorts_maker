@@ -128,8 +128,9 @@ def _check_gemini(cfg: config.Config) -> bool:
 
 def run(cfg: config.Config) -> int:
     print(f"backend {config.BACKEND_ROOT}")
-    print(f"work   {cfg.work_dir}")
-    print(f"source {cfg.source_dir}\n")
+    # 뿌리를 찍는다. 워크스페이스마다의 폴더는 그 아래 `w/<워크스페이스 id>/` 다(config.Config.work_dir).
+    print(f"work   {cfg.work_root}")
+    print(f"source {cfg.source_root}\n")
 
     results = [_check_ffmpeg(cfg), _check_db(cfg), _check_gemini(cfg)]
     print()

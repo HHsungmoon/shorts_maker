@@ -90,6 +90,13 @@ def get(conn: psycopg.Connection, workspace_id: str) -> dict | None:
     return _out(row) if row else None
 
 
+def oldest_id(conn: psycopg.Connection) -> str | None:
+    """가장 먼저 생긴 워크스페이스. 워크스페이스가 생기기 전의 것(옛 파일)이 누구의 것인지를 이것으로 정한다 —
+    027 이 기존 데이터를 전부 넣은 "기본 워크스페이스" 가 늘 가장 오래됐다(`pipeline/media.adopt`, update_plan D21)."""
+    row = conn.execute("select id from workspaces order by created_at, id limit 1").fetchone()
+    return str(row["id"]) if row else None
+
+
 def everything(conn: psycopg.Connection) -> list[dict]:
     """전 워크스페이스와 멤버 수. 🔴 CLI(`sm workspace list`) 전용이다."""
     rows = conn.execute(

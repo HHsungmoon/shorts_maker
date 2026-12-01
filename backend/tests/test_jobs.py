@@ -106,7 +106,7 @@ class WorkspaceTagTest(unittest.TestCase):
         self.assertNotIn("ws-a", str(job.as_dict()))
 
     def test_the_one_worker_is_still_shared_across_workspaces(self):
-        # 워커는 서버에 하나다 — 다른 워크스페이스의 잡이 도는 동안에도 새 잡은 거절된다(5단계 · 결정 13 에서 문구를 가린다).
+        # 워커는 서버에 하나다 — 다른 워크스페이스의 잡이 도는 동안에도 새 잡은 거절된다(문구는 가린다 — tests/http/test_resources.py).
         release = threading.Event()
         self.addCleanup(release.set)
         self.queue.submit("stt", "3", lambda: release.wait(5), workspace_id="ws-a")

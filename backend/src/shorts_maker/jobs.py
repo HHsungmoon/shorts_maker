@@ -43,6 +43,24 @@ class Job:
             "finishedAt": self.finished_at,
         }
 
+    def seen_from(self, workspace_id: str | None) -> dict:
+        """`workspace_id` 의 사람에게 보이는 꼴(결정 13-A, update_plan D21).
+
+        워커가 서버에 하나라 "지금 무엇인가 돌고 있다" 와 "언제부터" 는 모든 워크스페이스가 알아야 한다 — 그래야
+        거절될 실행을 누르지 않는다. 🔴 무엇인지(종류 · 대상 · 결과 · 오류)는 띄운 팀의 것이다. 대상에는 영상 번호와
+        파일 이름이 들어간다. 잡의 id 도 싣지 않는다 — 조회는 어차피 404 지만 줄 이유가 없다.
+        """
+        if self.workspace_id == workspace_id:
+            return self.as_dict()
+        return {
+            "id": "", "kind": OTHER_WORKSPACE, "target": "", "status": self.status, "result": None, "error": None,
+            "createdAt": self.created_at, "finishedAt": None, "otherWorkspace": True,
+        }
+
+
+# 다른 워크스페이스의 잡을 가렸을 때의 종류. 화면이 이 값으로 "다른 팀의 작업" 이라고 적는다.
+OTHER_WORKSPACE = "other-workspace"
+
 
 class Busy(RuntimeError):
     """이미 도는 잡이 있어 새 잡을 받지 않았다. `running` 이 그 잡이다."""

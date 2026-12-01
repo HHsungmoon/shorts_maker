@@ -23,15 +23,19 @@ class ResolveSourcePathTest(unittest.TestCase):
     def setUp(self) -> None:
         self._dir = tempfile.TemporaryDirectory()
         root = Path(self._dir.name)
-        self.source_dir = root / "sources"
-        self.source_dir.mkdir()
+        # 🔴 원본 폴더는 워크스페이스마다 따로다(`<뿌리>/w/<id>`, update_plan D21). DB 없이 도는 테스트라 id 만 넣는다.
+        store.set_workspace("00000000-0000-7000-8000-000000000001")
+        self.addCleanup(store.set_workspace, None)
+        self.cfg = make_config(root)
+        self.source_dir = self.cfg.source_dir
+        self.source_dir.mkdir(parents=True)
         (self.source_dir / "ok.mp4").write_bytes(b"x")
         (self.source_dir / "nested").mkdir()
         (self.source_dir / "nested" / "deep.mp4").write_bytes(b"x")
         self.outside = root / "secret.txt"
         self.outside.write_bytes(b"x")
-
-        self.cfg = make_config(root, source_dir=self.source_dir)
+        # 가두는 곳이 **워크스페이스 폴더**라 `../secret.txt` 는 그 바로 위(`w/`)를 가리킨다 — 거기에도 하나 둔다.
+        (self.source_dir.parent / "secret.txt").write_bytes(b"x")
 
     def tearDown(self) -> None:
         self._dir.cleanup()
