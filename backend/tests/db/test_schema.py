@@ -10,6 +10,7 @@
 """
 
 import unittest
+import uuid
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -684,6 +685,182 @@ class ClipLayoutTablesTest(SchemaTestCase):
         self.conn.execute("update sources set series_id = %s where id = %s", (series_id, source_id))
         self.conn.execute("delete from series where id = %s", (series_id,))
         self.assertIsNone(self.conn.execute("select series_id from sources").fetchone()["series_id"])
+
+
+class AccountTablesTest(SchemaTestCase):
+    """계정 쪽(028) — users · memberships · sessions · invites · password_resets.
+
+    🔴 이 테이블들에는 정책이 없다(`store.ACCOUNT_TABLES`). 코드가 실수했을 때 받아 줄 것이 제약뿐이다.
+    여기서는 SQL 을 직접 쓴다 — 보려는 것이 제약이기 때문이다. 앱 코드의 SQL 은 `accounts/` 에만 있다(test_boundary).
+    """
+
+    def insert_user(self, email: str | None = "kim@example.com", **overrides) -> str:
+        values = {"email": email, "name": "김철수", **overrides}
+        columns, marks = ", ".join(values), ", ".join("%s" for _ in values)
+        row = self.conn.execute(
+            f"insert into users ({columns}) values ({marks}) returning id", tuple(values.values())
+        ).fetchone()
+        # 🔴 바로 굳힌다. 뒤따르는 `expect_integrity_error` 가 rollback 하면 이 계정까지 사라진다(머리 주석).
+        self.conn.commit()
+        return str(row["id"])
+
+    def workspace(self) -> str:
+        return store.current_workspace()
+
+    def test_ids_are_uuid7(self):
+        # 시간순으로 늘어나는 uuid — 색인이 한쪽 끝에서만 자란다(결정 11 · 12).
+        self.assertEqual(uuid.UUID(self.insert_user()).version, 7)
+
+    def test_emails_are_stored_lowercase_and_unique(self):
+        self.insert_user("kim@example.com")
+        self.expect_integrity_error("insert into users (email, name) values ('Kim@Example.com', '김')")
+        self.expect_integrity_error("insert into users (email, name) values ('kim@example.com', '김')")
+
+    def test_an_account_needs_an_email_unless_it_is_the_guest(self):
+        self.expect_integrity_error("insert into users (name) values ('이름만')")
+        self.conn.execute("insert into users (name, guest) values ('둘러보기', true)")
+
+    def test_there_is_only_one_guest_and_it_has_no_password(self):
+        self.expect_integrity_error(
+            "insert into users (name, guest, password_hash) values ('둘러보기', true, 'scrypt$x')"
+        )
+        self.conn.execute("insert into users (name, guest) values ('둘러보기', true)")
+        self.conn.commit()
+        self.expect_integrity_error("insert into users (name, guest) values ('둘째', true)")
+
+    def test_names_are_not_blank(self):
+        self.expect_integrity_error("insert into users (email, name) values ('a@example.com', '   ')")
+
+    def test_roles_are_the_three_and_one_per_person_per_workspace(self):
+        user_id = self.insert_user()
+        self.expect_integrity_error(
+            "insert into memberships (workspace_id, user_id, role) values (%s, %s, 'admin')", (self.workspace(), user_id)
+        )
+        self.conn.execute(
+            "insert into memberships (workspace_id, user_id, role) values (%s, %s, 'editor')", (self.workspace(), user_id)
+        )
+        self.conn.commit()
+        self.expect_integrity_error(
+            "insert into memberships (workspace_id, user_id, role) values (%s, %s, 'owner')", (self.workspace(), user_id)
+        )
+
+    def test_an_invite_cannot_carry_the_owner_role_or_be_overused(self):
+        for role, used in (("owner", 0), ("editor", 2)):
+            with self.subTest(role=role, used=used):
+                self.expect_integrity_error(
+                    "insert into invites (workspace_id, token_hash, role, expires_at, used_count)"
+                    " values (%s, %s, %s, now() + interval '1 day', %s)",
+                    (self.workspace(), b"h-" + role.encode(), role, used),
+                )
+
+    def test_token_hashes_are_unique(self):
+        user_id = self.insert_user()
+        self.conn.execute(
+            "insert into sessions (user_id, token_hash, expires_at) values (%s, %s, now() + interval '1 hour')",
+            (user_id, b"same"),
+        )
+        self.conn.commit()
+        self.expect_integrity_error(
+            "insert into sessions (user_id, token_hash, expires_at) values (%s, %s, now() + interval '1 hour')",
+            (user_id, b"same"),
+        )
+
+    def test_deleting_an_account_takes_its_memberships_sessions_and_links(self):
+        user_id = self.insert_user()
+        self.conn.execute(
+            "insert into memberships (workspace_id, user_id, role) values (%s, %s, 'owner')", (self.workspace(), user_id)
+        )
+        self.conn.execute(
+            "insert into sessions (user_id, token_hash, expires_at) values (%s, %s, now() + interval '1 hour')",
+            (user_id, b"s"),
+        )
+        self.conn.execute(
+            "insert into password_resets (user_id, token_hash, expires_at) values (%s, %s, now() + interval '1 hour')",
+            (user_id, b"r"),
+        )
+        self.conn.execute(
+            "insert into invites (workspace_id, token_hash, role, created_by, expires_at)"
+            " values (%s, %s, 'editor', %s, now() + interval '1 day')", (self.workspace(), b"i", user_id),
+        )
+        self.conn.execute("delete from users where id = %s", (user_id,))
+        for table in ("memberships", "sessions", "password_resets"):
+            with self.subTest(table=table):
+                self.assertEqual(self.conn.execute(f"select count(*) as n from {table}").fetchone()["n"], 0)
+        # 초대는 워크스페이스의 것이다 — 만든 사람이 사라져도 남고, 누가 만들었는지만 빈다.
+        self.assertIsNone(self.conn.execute("select created_by from invites").fetchone()["created_by"])
+
+    def test_deleting_a_workspace_takes_its_memberships_and_invites_but_not_the_account(self):
+        user_id = self.insert_user()
+        self.conn.commit()
+        # 워크스페이스를 지우는 것은 운영자의 일이다(범위 밖 — 화면에 없다). 관리 연결로 한다.
+        with store.admin(self.url) as admin:
+            other = admin.execute("insert into workspaces (name, created_by) values ('지울 곳', %s) returning id",
+                                  (user_id,)).fetchone()["id"]
+            admin.execute("insert into memberships (workspace_id, user_id, role) values (%s, %s, 'owner')", (other, user_id))
+            admin.execute(
+                "insert into invites (workspace_id, token_hash, role, expires_at)"
+                " values (%s, %s, 'viewer', now() + interval '1 day')", (other, b"i"),
+            )
+            admin.execute("delete from workspaces where id = %s", (other,))
+        for table in ("memberships", "invites"):
+            self.assertEqual(self.conn.execute(f"select count(*) as n from {table}").fetchone()["n"], 0)
+        self.assertEqual(self.conn.execute("select count(*) as n from users").fetchone()["n"], 1)
+
+    def test_a_deleted_creator_leaves_the_workspace_standing(self):
+        user_id = self.insert_user()
+        self.conn.commit()
+        with store.admin(self.url) as admin:
+            admin.execute("update workspaces set created_by = %s", (user_id,))
+            admin.execute("delete from users where id = %s", (user_id,))
+            row = admin.execute("select count(*) as n, count(created_by) as made from workspaces").fetchone()
+        self.assertEqual((row["n"], row["made"]), (1, 0))
+
+
+class WhoDidItTest(SchemaTestCase):
+    """누가 했는지는 `stage_calls.user_id` 하나다(028). 워크스페이스와 같은 길로 간다 — 연결에 실린 값을 기본값이 읽는다."""
+
+    def user(self) -> str:
+        return str(self.conn.execute(
+            "insert into users (email, name) values ('kim@example.com', '김철수') returning id"
+        ).fetchone()["id"])
+
+    def test_the_connection_stamps_the_user_on_every_stage_call(self):
+        user_id = self.user()
+        self.conn.commit()
+        store.set_user(user_id)
+        self.addCleanup(store.set_user, None)
+        with store.connect(self.url) as conn:
+            conn.execute("insert into stage_calls (stage) values ('rank')")
+            # 긴 잡은 중간에 commit 한다 — 그 뒤에도 남아 있어야 한다(세션 단위 설정).
+            conn.commit()
+            conn.execute("insert into stage_calls (stage) values ('cut')")
+        rows = self.conn.execute("select user_id from stage_calls order by id").fetchall()
+        self.assertEqual([str(r["user_id"]) for r in rows], [user_id, user_id])
+
+    def test_without_a_user_it_is_null(self):
+        # CLI 와 기동 때의 정리 — 사람이 아니라 운영자의 셸이 한 일이다.
+        self.conn.execute("insert into stage_calls (stage) values ('stt')")
+        self.assertIsNone(self.conn.execute("select user_id from stage_calls").fetchone()["user_id"])
+
+    def test_a_returned_connection_forgets_its_user(self):
+        # 🔴 풀이 연결을 돌려쓴다. 앞 요청의 사람이 남으면 다음 요청의 기록이 그 사람 이름으로 남는다.
+        user_id = self.user()
+        self.conn.commit()
+        store.set_user(user_id)
+        with store.connect(self.url) as conn:
+            self.assertEqual(conn.execute("select current_setting('app.user_id', true) as u").fetchone()["u"], user_id)
+        store.set_user(None)
+        for _ in range(store.DEFAULT_POOL_MAX + 2):
+            with store.connect(self.url) as conn:
+                self.assertIn(conn.execute("select current_setting('app.user_id', true) as u").fetchone()["u"], ("", None))
+
+    def test_deleting_the_account_keeps_the_record(self):
+        user_id = self.user()
+        self.conn.execute("insert into stage_calls (stage, user_id) values ('rank', %s)", (user_id,))
+        self.conn.execute("delete from users where id = %s", (user_id,))
+        row = self.conn.execute("select user_id, workspace_id from stage_calls").fetchone()
+        self.assertIsNone(row["user_id"])
+        self.assertEqual(str(row["workspace_id"]), store.current_workspace())
 
 
 if __name__ == "__main__":

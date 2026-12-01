@@ -9,10 +9,14 @@
   3. 남의 워크스페이스의 행은 0행이고, 워크스페이스 없는 연결은 아무것도 못 보고 못 넣는다
   4. 반납한 연결에 앞 사람의 워크스페이스가 남지 않는다
   5. 잡 워커 스레드가 잡을 띄운 쪽의 워크스페이스로 돈다
+  6. 정책을 건너뛰는 관리 연결(`store.admin`)을 빌리는 곳은 기동과 운영자 명령뿐이다(2026-12-01)
 """
 
+import ast
 import threading
+import unittest
 import uuid
+from pathlib import Path
 
 import psycopg
 
@@ -229,3 +233,52 @@ class ConnectionHygieneTest(ScopeTestCase):
                 return
             done.wait(0.02)
         self.fail("잡이 끝나지 않았다")
+
+
+class AdminConnectionTest(unittest.TestCase):
+    """🔴 관리 연결(`store.admin`)은 행 수준 보안을 **건너뛴다.** 요청을 처리하는 코드가 이것을 빌리면 그 핸들러는
+    모든 워크스페이스의 행을 본다 — 위의 정책이 전부 옳아도 샌다. DB 없이 소스만 읽는다.
+
+    빌려도 되는 곳을 이름으로 적어 둔다. 새로 빌리는 곳이 생기면 여기서 실패하고, 그 사람이 "이것이 요청을 처리하는
+    코드가 아닌가" 를 정해야 한다.
+    """
+
+    ALLOWED = {
+        ("cli/main.py", "_cmd_db_init"),     # 마이그레이션 적용
+        ("cli/main.py", "_cmd_db_status"),   # 전 워크스페이스의 행 수 — 운영자의 눈
+        ("doctor.py", "_check_db"),          # 스키마 버전 확인
+        ("http/server.py", "serve"),         # 기동 때의 마이그레이션과 정리. 요청을 받기 전이다
+    }
+
+    def borrowers(self) -> set:
+        root = Path(store.__file__).parents[1]
+        found = set()
+        for path in root.rglob("*.py"):
+            if path == Path(store.__file__):
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            owner = {}  # 노드 → 그것을 감싼 함수 이름
+            for func in ast.walk(tree):
+                if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for node in ast.walk(func):
+                        owner[node] = func.name   # 안쪽 함수가 뒤에 돌아 덮어쓴다 — 가장 안쪽 이름이 남는다
+            where = path.relative_to(root).as_posix()
+            for node in ast.walk(tree):
+                through_module = (
+                    isinstance(node, ast.Attribute) and node.attr == "admin"
+                    and isinstance(node.value, ast.Name) and node.value.id == "store"
+                )
+                # `from ..db.store import admin` 으로 이름만 들여와도 같은 것이다.
+                by_name = isinstance(node, ast.ImportFrom) and (node.module or "").endswith("store") and any(
+                    alias.name == "admin" for alias in node.names
+                )
+                if through_module or by_name:
+                    found.add((where, owner.get(node, "<module>")))
+        return found
+
+    def test_only_startup_and_operator_commands_borrow_it(self):
+        self.assertEqual(self.borrowers() - self.ALLOWED, set())
+
+    def test_the_allow_list_has_no_stale_entries(self):
+        # 지운 함수가 목록에 남으면 같은 이름의 새 함수가 검사 없이 통과한다.
+        self.assertEqual(self.ALLOWED - self.borrowers(), set())
