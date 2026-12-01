@@ -115,19 +115,44 @@ LLM 출력 검증, 인증 경계**가 대상이다. 이것들은 틀려도 결�
 
 ## 배포
 
-Naver Cloud 단일 VM(4GB / 2vCPU) 에 `docker compose` 로 띄우고 nginx 가 앞에 선다.
+집 윈도우 PC(WSL2 + Docker Desktop)에 `docker compose` 로 띄우고 Cloudflare Tunnel 이 앞에 선다(2026-11-15 부터).
+TLS 는 Cloudflare 가 끝내고 nginx 는 없다. 그 전의 NCP VM 시절 설정은 [`deploy/nginx-shorts.conf`](deploy/nginx-shorts.conf) 에 남아 있다.
 
 ```
-인터넷 ──443──> nginx (VM) ──127.0.0.1:8100──> shorts 컨테이너
+인터넷 ──443──> Cloudflare ──터널──> cloudflared 컨테이너 ──> shorts 컨테이너(8100)
 ```
+
+`cloudflared` 는 `tunnel` 프로필이라 서버의 루트 `.env`(`COMPOSE_PROFILES=tunnel`)에서만 뜬다. 서버의 `backend/.env` 에는
+`SHORTS_CLIENT_IP_HEADER=cf-connecting-ip` 를 둔다 — 로그인 실패 잠금이 방문자 IP 를 이 헤더에서 읽는다.
 
 ```sh
-ssh root@<서버>
-deploy-sm
+./scripts/deploy.sh
 ```
 
-[`scripts/deploy.sh`](scripts/deploy.sh) 가 `git pull` → `docker compose up -d --build`
-→ 헬스체크까지 한다. nginx 설정 예시는 [`deploy/nginx-shorts.conf`](deploy/nginx-shorts.conf).
+[`scripts/deploy.sh`](scripts/deploy.sh) 가 롤백용 태그(`shorts-maker:prev`) → `git pull` → `docker compose up -d --build`
+→ 헬스체크까지 한다. 마이그레이션은 기동할 때 적용된다.
+
+### 계정 · 워크스페이스가 없던 서버를 올릴 때 (한 번)
+
+마이그레이션 027 · 028 이 기존 데이터를 전부 "기본 워크스페이스" 에 넣는다. 그 워크스페이스는 owner 가 없는 채로 시작해서
+아래 명령을 치기 전까지 누구에게도 보이지 않는다. 순서를 지킨다:
+
+```sh
+# 1. 덤프 — 마이그레이션은 되돌리지 않는다
+docker compose exec -T db pg_dump -U shorts -Fc shorts > ~/shorts-before-accounts.dump
+# 2. 올린다(마이그레이션 적용 · 옛 파일을 기본 워크스페이스 폴더로 한 번 옮긴다)
+./scripts/deploy.sh
+# 3. 계정을 만들고 기본 워크스페이스의 owner 로 세운다
+docker compose exec shorts sm user create me@example.com --name 이름   # 비밀번호를 물어본다
+docker compose exec shorts sm workspace list                            # 기본 워크스페이스의 id
+docker compose exec shorts sm member add <id> me@example.com owner
+# 4. (고르면) 로그인 화면의 [둘러보기] 를 연다 — 보여 줄 워크스페이스에 viewer 로만 들어간다
+docker compose exec shorts sm user create --guest
+docker compose exec shorts sm member add <id> --guest
+```
+
+옛 키(`SHORTS_ADMIN_PASSWORD` · `SHORTS_READONLY_PASSWORD` · `SHORTS_API_TOKEN`)는 읽지 않는다. 롤백할 일이 없어지면
+`backend/.env` 에서 지운다. 가입은 `SHORTS_SIGNUP_MODE` 가 연다 — 기본값 `invite` 는 초대 링크로만 받는다.
 
 서버 최초 설정:
 
@@ -138,9 +163,10 @@ printf '#!/bin/sh\nexec su - deploy -c /home/deploy/shorts_maker/scripts/deploy.
 chmod +x /usr/local/bin/deploy-sm
 ```
 
-원본 영상을 직접 넣을 때는 `scp 강연.mp4 deploy@<서버>:~/shorts_maker/backend/sources/`.
+원본 영상을 직접 넣을 때는 그 워크스페이스의 폴더에 둔다 — `backend/sources/w/<워크스페이스 id>/강연.mp4`.
+폴더 바로 아래(`backend/sources/`)에 두면 어느 워크스페이스에도 보이지 않는다.
 (화면에서 유튜브 URL 로 등록하는 게 주 경로다.) 로컬과 서버가 같은 compose 파일을 쓴다 —
-차이는 앞에 nginx 가 서느냐뿐이다.
+차이는 터널 프로필이 켜져 있느냐뿐이다.
 
 ## 알아둘 것
 
@@ -148,7 +174,7 @@ chmod +x /usr/local/bin/deploy-sm
 - LLM 은 **인덱스만** 고르고 초는 `utterances` 에서 되찾는다 (설계 문서 §12)
 - 잡은 워커 1개로 처리한다 — **동시 1건이 구조적으로 보장**된다. 2vCPU 에서는 이게 특히
   중요하다: STT 와 ffmpeg 가 겹치면 API 응답까지 같이 느려진다
-- DB 의 파일 경로는 **상대경로**다 — 원본은 `backend/sources/`(컨테이너 `/sources`) 기준,
-  파생물은 work 디렉터리(컨테이너 `/data/work`) 기준. 절대경로로 저장하던 시절 레포를 옮기자
+- DB 의 파일 경로는 **상대경로**다 — 원본은 `backend/sources/w/<워크스페이스 id>/`(컨테이너 `/sources/w/…`) 기준,
+  파생물은 work 디렉터리의 `w/<워크스페이스 id>/`(컨테이너 `/data/work/w/…`) 기준. 파일은 워크스페이스마다 폴더가 따로다. 절대경로로 저장하던 시절 레포를 옮기자
   전 행이 깨졌다(2026-09-04)
 - `backend/work/`·`backend/sources/*` 는 git 에서 제외된다 (원본 영상이 GB 단위)
