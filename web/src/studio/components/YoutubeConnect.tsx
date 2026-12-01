@@ -19,15 +19,17 @@ export function YoutubeConnect({
 	onChanged: (message: string) => void;
 }) {
 	// 🔴 연결·끊기는 useStudioJob 의 act 를 안 거치는 자리라 여기서 따로 막는다(StudioHome 의 삭제와 같다).
-	const { canAct, refuse } = useAuth();
+	// 채널 연결과 해제는 owner 만 한다(관리 라우터). 다른 역할이 누르면 이유를 말한다 — 버튼을 숨기지 않는다.
+	const { isOwner, refuse } = useAuth();
+	const OWNER_ONLY = "유튜브 채널 연결은 워크스페이스 소유자만 바꿀 수 있습니다.";
 	if (!state) {
 		return null;
 	}
 	const channel = state.channel;
 
 	const connect = async () => {
-		if (!canAct) {
-			refuse();
+		if (!isOwner) {
+			refuse(OWNER_ONLY);
 			return;
 		}
 		onError(null);
@@ -40,8 +42,8 @@ export function YoutubeConnect({
 	};
 
 	const disconnect = async () => {
-		if (!canAct) {
-			refuse();
+		if (!isOwner) {
+			refuse(OWNER_ONLY);
 			return;
 		}
 		// 올린 영상은 채널에 그대로 남는다. 사라지는 건 "이 스튜디오가 그 채널에 올릴 수 있는 권한" 이다.

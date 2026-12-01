@@ -57,6 +57,36 @@
 	gap: 8px;
 }
 
+/* 워크스페이스 이름(전환기)과 로그인한 사람. 좁은 화면에서는 이름이 먼저 줄어든다. */
+.sm-bar__workspace {
+	max-width: 180px;
+	height: 30px;
+	padding: 0 8px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--surface);
+	color: inherit;
+	font: inherit;
+	font-size: 14px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.sm-bar__workspace--only {
+	display: inline-flex;
+	align-items: center;
+}
+
+.sm-bar__user {
+	max-width: 120px;
+	font-size: 14px;
+	opacity: 0.75;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
 .sm-bar__account .button {
 	white-space: nowrap;
 }
@@ -297,8 +327,13 @@
 	/* 🔴 로고 줄이 폰 폭(390)을 넘쳐 가로 스크롤이 생겼다(2026-11-15, 가이드 버튼을 더하며). 그 전에도 338px 칸에
 	   339px 로 겨우 들어가 있었다. 폰에서 효과가 없는 여백 버튼을 빼고, 가이드는 그림만 남긴다. */
 	.sm-bar__gutter,
-	.sm-bar__guide-label {
+	.sm-bar__guide-label,
+	.sm-bar__user {
 		display: none;
+	}
+
+	.sm-bar__workspace {
+		max-width: 110px;
 	}
 
 	.sm-bar__title {

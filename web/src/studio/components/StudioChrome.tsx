@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../AuthContext";
 import { GutterPicker, ThemePicker } from "./ThemePicker";
 import { LOGO_SRC, PRODUCT_NAME, REPO_NAME } from "../../shared/brand";
@@ -7,6 +7,7 @@ import { STAGE_LABEL } from "../useStudioJob";
 import type { StudioJob } from "../useStudioJob";
 import type { ShortsStatus } from "../types";
 import "../shell.css";
+import { studioPath } from "../../shared/workspace";
 
 // 화면들이 함께 쓰는 머리와 배너. 잡 상태 자체는 useStudioJob 이 들고 있다.
 // 홈 · 영상 화면 · 프롬프트는 상단바(shell.css)를 쓴다 — 첫 줄(StudioBrand)이 같고 둘째 줄부터 화면마다 다르다.
@@ -23,11 +24,12 @@ function elapsed(since: string): string {
  * 안내는 홈 · 영상 화면의 탭마다 · 숏폼 편집 · 프롬프트에 있다(문구는 guides/*.ts).
  */
 export function StudioBrand({ onGuide }: { onGuide?: () => void }) {
-	const { authRequired, signOut } = useAuth();
+	const { user, workspace, workspaces, signOut } = useAuth();
+	const navigate = useNavigate();
 	return (
 		<div className="sm-bar__brand">
 			{/* 로고는 영상 목록(`/studio`)으로 간다. 첫 화면(`/`)은 2026-11-30 에 걷어냈다 — 지금 `/` 는 여기로 튕긴다. */}
-			<Link to="/studio" className="sm-bar__home" title="영상 목록">
+			<Link to={studioPath()} className="sm-bar__home" title="영상 목록">
 				<img src={LOGO_SRC} alt={`${PRODUCT_NAME} 영상 목록`} />
 			</Link>
 			<span className="sm-bar__account">
@@ -55,11 +57,35 @@ export function StudioBrand({ onGuide }: { onGuide?: () => void }) {
 					<GutterPicker />
 				</span>
 				<ThemePicker />
-				{authRequired && (
-					<button type="button" className="button button--small" onClick={signOut}>
-						로그아웃
-					</button>
+				{/* 전환기 — 속한 곳이 둘 이상일 때만 고를 것이 있다. 하나면 이름만 보인다.
+				    고르면 그 워크스페이스의 홈으로 간다: 지금 보던 영상은 저쪽에 없다. */}
+				{workspace &&
+					(workspaces.length > 1 ? (
+						<select
+							className="sm-bar__workspace"
+							aria-label="워크스페이스"
+							value={workspace.id}
+							onChange={(event) => navigate(`/studio/w/${event.target.value}`)}
+						>
+							{workspaces.map((w) => (
+								<option key={w.id} value={w.id}>
+									{w.name}
+								</option>
+							))}
+						</select>
+					) : (
+						<span className="sm-bar__workspace sm-bar__workspace--only" title="워크스페이스">
+							{workspace.name}
+						</span>
+					))}
+				{user && (
+					<span className="sm-bar__user" title={user.email ?? undefined}>
+						{user.guest ? "둘러보기" : user.name}
+					</span>
 				)}
+				<button type="button" className="button button--small" onClick={signOut}>
+					{user?.guest ? "나가기" : "로그아웃"}
+				</button>
 			</span>
 		</div>
 	);
@@ -84,7 +110,7 @@ export function StudioBanners({
 			    제품이 고장 난 것으로 보인다. */}
 			{readonlyNotice && !canAct && (
 				<div className="notice">
-					보기 전용으로 로그인했습니다. 화면은 전부 볼 수 있고 실행·발행·수정만 막혀 있습니다.
+					보기 전용입니다. 화면은 전부 볼 수 있고 실행·발행·수정만 막혀 있습니다.
 				</div>
 			)}
 			{/* 거절 안내는 여기 배너가 아니라 화면 위 토스트다(components/DeniedToast). 이 배너는
@@ -106,8 +132,8 @@ export function StudioBanners({
 				</div>
 			)}
 			{/* 🔴 남이 돌리는 중. 이 배너가 없으면 "왜 내 것만 거절되지" 의 답이 화면 어디에도 없다 —
-			    서버는 한 번에 하나만 받는다(409). 누가 눌렀는지는 알 수 없다: 관리자 비밀번호가
-			    하나라 사람을 구분하지 않는다. 그래서 **무엇이 언제부터**만 말한다. */}
+			    서버는 한 번에 하나만 받는다(409). **무엇이 언제부터**만 말한다 — 누가 눌렀는지는
+			    아직 싣지 않는다(잡을 워크스페이스로 가르는 5단계의 몫이다). */}
 			{foreignJob && (
 				<div className="notice">
 					다른 창에서 {STAGE_LABEL[foreignJob.kind] ?? foreignJob.kind} 실행 중…
