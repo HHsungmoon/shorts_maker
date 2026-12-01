@@ -1,12 +1,15 @@
 import argparse
 import dataclasses
+import getpass
 import json
 import sys
+import uuid
 from pathlib import Path
 
 import psycopg
 
-from .. import config, doctor
+from .. import accounts, config, doctor
+from ..accounts import resets, users, workspaces
 from ..adapters import ffmpeg, gemini
 from ..answers import clusters, demo, embeddings
 from ..pipeline import captions, concepts, cutting, ingest, ranking, render, segmentation, stt, transcripts
@@ -359,8 +362,185 @@ def _cmd_tease_reset(cfg: config.Config, args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- 계정 · 워크스페이스 (2026-11-30, update_plan D19)
+#
+# 운영자의 손이다. 화면에는 없는 일을 여기서 한다 — 첫 계정 만들기(가입 문이 닫혀 있어도 된다) · 비밀번호 재설정 링크 ·
+# 계정 정지 · 둘러보기 계정과 그 계정이 볼 곳. 서버에 셸로 들어온 사람만 부를 수 있다는 것이 권한 검사다.
+#
+# 🔴 연결은 `store.connect` 다 — 관리 연결(`store.admin`)이 아니다. 계정 쪽 테이블에는 정책이 없어서 앱 역할로 읽고 쓴다.
+#    워크스페이스를 정하지 않은 연결이라 영상 쪽 테이블은 0행이다 — 이 명령들이 그쪽을 볼 일이 없다.
+
+def _find_user(conn: psycopg.Connection, email: str | None, guest: bool) -> dict:
+    """명령이 가리키는 계정. `--guest` 면 둘러보기 계정이다(이메일이 없어 달리 부를 이름이 없다)."""
+    if guest and email:
+        # 🔴 둘 중 하나를 조용히 버리지 않는다. `sm user disable kim@… --guest` 가 이메일을 버리면 운영자가 가리킨
+        #    사람이 아니라 둘러보기 계정이 정지된다.
+        raise accounts.AccountError(f"--guest 와 이메일({email})을 같이 적지 않는다 — 둘러보기 계정에는 이메일이 없다")
+    if guest:
+        found = users.guest(conn)
+        if found is None:
+            raise accounts.Missing("둘러보기 계정이 없다 — `sm user create --guest` 로 만든다")
+        return found
+    if not email:
+        raise accounts.AccountError("이메일을 적거나 --guest 를 붙인다")
+    found = users.by_email(conn, email)
+    if found is None:
+        raise accounts.Missing(f"그런 계정이 없다: {email}")
+    return found
+
+
+def _workspace_arg(conn: psycopg.Connection, raw: str) -> dict:
+    """명령줄의 워크스페이스 id. 꼴이 틀리거나 없으면 할 일을 알려 준다."""
+    try:
+        workspace_id = str(uuid.UUID(raw))
+    except ValueError as exc:
+        raise accounts.Missing(f"워크스페이스 id 의 꼴이 아니다: {raw} — `sm workspace list` 에서 고른다") from exc
+    found = workspaces.get(conn, workspace_id)
+    if found is None:
+        raise accounts.Missing(f"그런 워크스페이스가 없다: {raw} — `sm workspace list` 에서 고른다")
+    return found
+
+
+def _ask_password() -> str:
+    # 🔴 비밀번호를 인자로 받지 않는다 — 셸 기록과 `ps` 에 남는다. 화면에도 찍지 않는다(getpass).
+    first = getpass.getpass("비밀번호: ")
+    if getpass.getpass("한 번 더: ") != first:
+        raise accounts.AccountError("두 번 적은 비밀번호가 다르다")
+    return first
+
+
+def _cmd_user_create(cfg: config.Config, args) -> int:
+    with store.connect(cfg.database_url) as conn:
+        if args.guest:
+            user = users.create_guest(conn)
+            print(f"둘러보기 계정을 만들었다: {user['id']}")
+            print("  아직 아무 데도 속하지 않아 볼 것이 없다 — `sm member add <워크스페이스 id> --guest` 로 보여 줄 곳을 정한다")
+            return 0
+        if not args.email:
+            raise accounts.AccountError("이메일을 적는다: sm user create <email> [--name 이름]")
+        # 이름을 안 주면 이메일의 앞부분을 쓴다. 들어와서 고칠 수 있다(화면의 내 계정).
+        name = args.name or args.email.split("@")[0]
+        user = users.create(conn, args.email, name, _ask_password())
+        print(f"계정을 만들었다: {user['email']} ({user['name']}) · {user['id']}")
+        # 🔴 가입(signup.register)과 달리 워크스페이스를 만들지 않는다. 운영자는 대개 이미 있는 워크스페이스
+        #    (027 의 "기본 워크스페이스")에 owner 를 세우려고 이 명령을 쓴다.
+        print("  들어갈 곳: `sm member add <워크스페이스 id> <email> owner` 또는 `sm workspace create <이름> --owner <email>`")
+    return 0
+
+
+def _cmd_user_list(cfg: config.Config) -> int:
+    with store.connect(cfg.database_url) as conn:
+        found = users.everyone(conn)
+        for user in found:
+            state = "정지" if user["disabled_at"] else ("둘러보기" if user["guest"] else "")
+            where = ", ".join(f"{w['name']}({w['role']})" for w in workspaces.of_user(conn, user["id"])) or "소속 없음"
+            print(f"{user['id']}  {user['email'] or '-':<32} {user['name']:<14} {state:<6} {where}")
+    if not found:
+        print("계정이 없다 — `sm user create <email>` 로 첫 계정을 만든다")
+    return 0
+
+
+def _cmd_user_reset_link(cfg: config.Config, args) -> int:
+    with store.connect(cfg.database_url) as conn:
+        user = _find_user(conn, args.email, guest=False)
+        token = resets.issue(conn, user["id"])
+    # 🔴 토큰은 `#` 뒤에 싣는다 — 서버로 가지 않는 자리라 접근 로그에 남지 않는다(accounts/resets.py).
+    origin = cfg.public_origin or "http://localhost:8100"
+    print(f"{user['email']} 의 재설정 링크 — {resets.TTL_MINUTES}분 동안 한 번만 쓸 수 있다. 앞서 만든 링크는 죽었다.")
+    print(f"  {origin}/studio/reset#{token}")
+    print("  🔴 이 링크를 가진 사람이 그 계정의 비밀번호를 정한다. 당사자에게만 전한다.")
+    return 0
+
+
+def _cmd_user_disable(cfg: config.Config, args, disabled: bool) -> int:
+    with store.connect(cfg.database_url) as conn:
+        user = _find_user(conn, args.email, args.guest)
+        users.set_disabled(conn, user["id"], disabled)
+    who = user["email"] or "둘러보기 계정"
+    print(f"{who} 을(를) 정지했다 — 열려 있던 세션도 끊었다" if disabled else f"{who} 의 정지를 풀었다")
+    return 0
+
+
+def _cmd_workspace_list(cfg: config.Config) -> int:
+    with store.connect(cfg.database_url) as conn:
+        found = workspaces.everything(conn)
+    for workspace in found:
+        # owner 가 없는 워크스페이스는 누구에게도 보이지 않는다 — 027 이 만든 "기본 워크스페이스" 가 그 상태로 시작한다.
+        note = "  ← owner 없음: `sm member add <id> <email> owner`" if not workspace["owners"] else ""
+        print(f"{workspace['id']}  {workspace['name']:<28} 멤버 {workspace['members']}{note}")
+    if not found:
+        print("워크스페이스가 없다 — `sm db init` 이 기본 워크스페이스를 만든다")
+    return 0
+
+
+def _cmd_workspace_create(cfg: config.Config, args) -> int:
+    with store.connect(cfg.database_url) as conn:
+        owner = _find_user(conn, args.owner, guest=False)
+        # 운영자가 만드는 것은 한 사람당 상한(화면에서 만들 때의 것)을 세지 않는다.
+        made = workspaces.create(conn, args.name, owner["id"], enforce_limit=False)
+    print(f"워크스페이스를 만들었다: {made['name']} · {made['id']} (owner {owner['email']})")
+    return 0
+
+
+def _cmd_member_add(cfg: config.Config, args) -> int:
+    with store.connect(cfg.database_url) as conn:
+        workspace = _workspace_arg(conn, args.workspace_id)
+        email, role = args.email, args.role
+        if args.guest and role is None and email in workspaces.ROLES:
+            # `sm member add <ws> --guest editor` — argparse 는 자리 순서대로 채워서 역할이 이메일 칸에 들어온다.
+            # 🔴 버리면 운영자가 적은 역할이 말없이 무시된다(2026-12-01 에 그렇게 viewer 로 들어갔다). 역할로 읽는다 —
+            #    viewer 가 아니면 `add_member` 가 거절한다.
+            email, role = None, email
+        user = _find_user(conn, email, args.guest)
+        # 둘러보기 계정은 viewer 로만 들어간다(workspaces._check_role). 역할을 안 적으면 그 값이다.
+        role = role or (workspaces.VIEWER if args.guest else None)
+        if role is None:
+            raise accounts.AccountError(f"역할을 적는다: {' · '.join(workspaces.ROLES)}")
+        workspaces.add_member(conn, workspace["id"], user["id"], role)
+    print(f"{user['email'] or '둘러보기 계정'} → {workspace['name']} ({role})")
+    return 0
+
+
+def _cmd_member_list(cfg: config.Config, args) -> int:
+    with store.connect(cfg.database_url) as conn:
+        workspace = _workspace_arg(conn, args.workspace_id)
+        found = workspaces.members(conn, workspace["id"])
+    print(f"{workspace['name']} · 멤버 {len(found)}")
+    for member in found:
+        print(f"  {member['role']:<7} {member['email'] or '(둘러보기)':<32} {member['name']}")
+    return 0
+
+
+def _cmd_member_remove(cfg: config.Config, args) -> int:
+    with store.connect(cfg.database_url) as conn:
+        workspace = _workspace_arg(conn, args.workspace_id)
+        user = _find_user(conn, args.email, args.guest)
+        workspaces.remove_member(conn, workspace["id"], user["id"])
+    print(f"{user['email'] or '둘러보기 계정'} 을(를) {workspace['name']} 에서 뺐다. 계정은 남아 있다")
+    return 0
+
+
+def _enter_workspace(cfg: config.Config, flag: str | None) -> None:
+    """영상을 만지는 명령이 일할 워크스페이스를 정한다 — `--workspace` 가 먼저, 없으면 `.env` 의 `SHORTS_WORKSPACE`.
+
+    🔴 **없으면 거절한다.** 워크스페이스를 정하지 않은 연결은 0행만 보고 INSERT 가 거절된다(db/store.py) — 그 상태로
+    돌리면 "영상이 없다" 는 거짓 답이 나온다. 하나뿐일 때 알아서 고르지도 않는다: 둘이 되는 날 조용히 틀린 곳에 쓴다.
+    """
+    raw = flag or cfg.workspace
+    if not raw:
+        raise accounts.AccountError(
+            "어느 워크스페이스에서 할지 정해야 한다 — `sm --workspace <id> …` 또는 .env 의 SHORTS_WORKSPACE."
+            " id 는 `sm workspace list` 에서 본다"
+        )
+    with store.connect(cfg.database_url) as conn:
+        workspace = _workspace_arg(conn, raw)
+    store.set_workspace(workspace["id"])
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sm", description="긴 영상 → 숏폼 클립 파이프라인")
+    # 영상을 만지는 명령이 일할 곳. 하위 명령 **앞에** 적는다: `sm --workspace <id> source list`.
+    parser.add_argument("--workspace", metavar="ID", help="일할 워크스페이스 id (없으면 .env 의 SHORTS_WORKSPACE)")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("doctor", help="실행 전제(ffmpeg·Gemini·Postgres)가 갖춰졌는지 확인한다")
@@ -373,6 +553,41 @@ def main(argv: list[str] | None = None) -> int:
     db_sub.add_parser("status", help="스키마 버전과 테이블별 행 수를 본다")
     reset = db_sub.add_parser("reset", help="public 스키마를 통째로 지우고 다시 만든다 (되돌릴 수 없다)")
     reset.add_argument("--yes", action="store_true", help="삭제에 동의한다")
+
+    user = sub.add_parser("user", help="계정 — 만들기 · 목록 · 재설정 링크 · 정지")
+    user_sub = user.add_subparsers(dest="user_command", required=True)
+    user_create = user_sub.add_parser("create", help="계정을 만든다 (비밀번호는 물어본다)")
+    user_create.add_argument("email", nargs="?")
+    user_create.add_argument("--name", help="표시 이름 (없으면 이메일의 앞부분)")
+    user_create.add_argument("--guest", action="store_true", help="둘러보기 계정을 만든다 (서버에 하나, 이메일 · 비밀번호 없음)")
+    user_sub.add_parser("list", help="전 계정과 소속")
+    user_reset = user_sub.add_parser("reset-link", help="비밀번호 재설정 링크를 뽑는다 (60분 · 한 번)")
+    user_reset.add_argument("email")
+    for name, text in (("disable", "계정을 정지하고 세션을 끊는다"), ("enable", "정지를 푼다")):
+        toggled = user_sub.add_parser(name, help=text)
+        toggled.add_argument("email", nargs="?")
+        toggled.add_argument("--guest", action="store_true", help="둘러보기 계정")
+
+    workspace = sub.add_parser("workspace", help="워크스페이스 — 목록 · 만들기")
+    workspace_sub = workspace.add_subparsers(dest="workspace_command", required=True)
+    workspace_sub.add_parser("list", help="전 워크스페이스와 멤버 수")
+    workspace_create = workspace_sub.add_parser("create", help="워크스페이스를 만든다")
+    workspace_create.add_argument("name")
+    workspace_create.add_argument("--owner", required=True, metavar="EMAIL", help="owner 가 될 계정")
+
+    member = sub.add_parser("member", help="소속 — 넣기 · 목록 · 빼기")
+    member_sub = member.add_subparsers(dest="member_command", required=True)
+    member_add = member_sub.add_parser("add", help="계정을 워크스페이스에 넣는다")
+    member_add.add_argument("workspace_id")
+    member_add.add_argument("email", nargs="?")
+    member_add.add_argument("role", nargs="?", choices=workspaces.ROLES)
+    member_add.add_argument("--guest", action="store_true", help="둘러보기 계정을 viewer 로 넣는다")
+    member_list = member_sub.add_parser("list", help="멤버와 역할")
+    member_list.add_argument("workspace_id")
+    member_remove = member_sub.add_parser("remove", help="계정을 워크스페이스에서 뺀다 (계정은 남는다)")
+    member_remove.add_argument("workspace_id")
+    member_remove.add_argument("email", nargs="?")
+    member_remove.add_argument("--guest", action="store_true", help="둘러보기 계정")
 
     source = sub.add_parser("source", help="원본 영상 등록")
     source_sub = source.add_subparsers(dest="source_command", required=True)
@@ -516,6 +731,7 @@ def main(argv: list[str] | None = None) -> int:
         store.SourceBusy,
         clusters.ClusterError,
         embeddings.EmbeddingError,
+        accounts.AccountError,
     ) as exc:
         # 예상된 실패는 트레이스백 없이 한 줄로 알린다 — 사용자가 고칠 수 있는 종류다.
         print(f"오류: {exc}", file=sys.stderr)
@@ -704,10 +920,30 @@ def _dispatch(parser: argparse.ArgumentParser, cfg: config.Config, args) -> int:
             return _cmd_db_status(cfg)
         if args.db_command == "reset":
             return _cmd_db_reset(cfg, args.yes)
-    # 🔴 여기부터는 워크스페이스 안의 데이터를 만지는 명령이다. 워크스페이스를 정하지 않은 연결은 0행만 보고
-    # INSERT 가 거절된다(db/store.py). 2단계에서는 기본 워크스페이스 하나로 들어간다 — 3단계에서 `--workspace` 가 온다.
-    # 위의 doctor · models · serve · db 는 워크스페이스가 없거나(027 이전의 DB) 필요 없는 명령이라 이보다 앞에 있다.
-    store.set_workspace(store.home_workspace(cfg.database_url))
+    if args.command == "user":
+        if args.user_command == "create":
+            return _cmd_user_create(cfg, args)
+        if args.user_command == "list":
+            return _cmd_user_list(cfg)
+        if args.user_command == "reset-link":
+            return _cmd_user_reset_link(cfg, args)
+        if args.user_command in ("disable", "enable"):
+            return _cmd_user_disable(cfg, args, disabled=args.user_command == "disable")
+    if args.command == "workspace":
+        if args.workspace_command == "list":
+            return _cmd_workspace_list(cfg)
+        if args.workspace_command == "create":
+            return _cmd_workspace_create(cfg, args)
+    if args.command == "member":
+        if args.member_command == "add":
+            return _cmd_member_add(cfg, args)
+        if args.member_command == "list":
+            return _cmd_member_list(cfg, args)
+        if args.member_command == "remove":
+            return _cmd_member_remove(cfg, args)
+    # 🔴 여기부터는 워크스페이스 안의 데이터를 만지는 명령이다. 위의 것들(doctor · models · serve · db · 계정 쪽)은
+    # 워크스페이스가 없거나(027 이전의 DB) 필요 없는 명령이라 이보다 앞에 있다.
+    _enter_workspace(cfg, args.workspace)
     if args.command == "source":
         if args.source_command == "add":
             return _cmd_source_add(cfg, args)

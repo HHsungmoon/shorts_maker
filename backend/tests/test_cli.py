@@ -8,8 +8,10 @@ DB 는 비운 테스트 Postgres(tests/support.reset_db). CLI 가 `config.load()
 database_url 이 그 DB 를 가리키므로 여기서 심은 행을 CLI 가 실제로 읽는다.
 """
 
+import dataclasses
 import io
 import json
+import re
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -20,14 +22,15 @@ from psycopg.types.json import Jsonb
 
 import importlib
 
-from shorts_maker import cli, config
+from shorts_maker import accounts, cli, config
+from shorts_maker.accounts import resets, sessions, users, workspaces
 from shorts_maker.answers import clusters
 
 main_module = importlib.import_module("shorts_maker.cli.main")
 from shorts_maker.pipeline import concepts, ingest, ranking, segmentation, stt
 from shorts_maker.db import store
 
-from .support import make_config, reset_db
+from .support import join, make_config, make_user, other_workspace, reset_db
 
 
 class RankRunTest(unittest.TestCase):
@@ -362,3 +365,274 @@ class TeaseCliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.rows("select count(*) as n from questions"), 0)
         self.assertIn("준비물", output)
+
+
+EMAIL, PASSWORD = "kim@example.com", "correct-horse-battery"
+
+
+class AccountCliTest(unittest.TestCase):
+    """`sm user` · `sm workspace` · `sm member` — 운영자의 손(2026-11-30, update_plan D19).
+
+    화면에 없는 일이 여기 있다: 첫 계정 · 재설정 링크 · 정지 · 둘러보기 계정. 🔴 이 명령들이 깨지면 **아무도 못 들어오는
+    서버**가 된다 — 가입 문은 기본이 닫혀 있고(invite) 첫 owner 는 이 명령으로만 선다.
+    """
+
+    def setUp(self):
+        self.url = reset_db()
+        self.workspace_id = store.current_workspace()
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.cfg = make_config(Path(self._dir.name))
+
+    def run_cli(self, argv: list[str], passwords: tuple = (PASSWORD, PASSWORD), cfg=None) -> tuple[int, str]:
+        with (
+            mock.patch.object(config, "load", return_value=cfg or self.cfg),
+            # 🔴 비밀번호는 인자가 아니라 물어서 받는다. 테스트는 그 물음에 답한다.
+            mock.patch.object(main_module.getpass, "getpass", side_effect=list(passwords)),
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            code = cli.main(argv)
+        return code, out.getvalue() + err.getvalue()
+
+    def query(self, sql: str, params: tuple = ()) -> list[dict]:
+        with store.connect(self.url) as conn:
+            return conn.execute(sql, params).fetchall()
+
+    # ---- sm user
+
+    def test_user_create_asks_for_the_password_and_makes_no_workspace(self):
+        code, output = self.run_cli(["user", "create", EMAIL, "--name", "김철수"])
+        self.assertEqual(code, 0, output)
+        self.assertNotIn(PASSWORD, output)
+        with store.connect(self.url) as conn:
+            user = users.authenticate(conn, EMAIL, PASSWORD)
+            self.assertEqual(user["name"], "김철수")
+            # 가입과 다르다 — 운영자는 이미 있는 워크스페이스에 owner 를 세우려고 이 명령을 쓴다.
+            self.assertEqual(workspaces.of_user(conn, user["id"]), [])
+        self.assertIn("sm member add", output)
+
+    def test_user_create_falls_back_to_the_local_part_for_the_name(self):
+        self.assertEqual(self.run_cli(["user", "create", EMAIL])[0], 0)
+        self.assertEqual(self.query("select name from users")[0]["name"], "kim")
+
+    def test_user_create_refuses_mismatched_or_weak_passwords(self):
+        for passwords in ((PASSWORD, PASSWORD + "x"), ("short", "short")):
+            with self.subTest(passwords=len(passwords[0])):
+                code, output = self.run_cli(["user", "create", EMAIL], passwords=passwords)
+                self.assertEqual(code, 1)
+                self.assertIn("오류", output)
+        self.assertEqual(self.query("select count(*) as n from users")[0]["n"], 0)
+
+    def test_user_create_refuses_a_taken_email(self):
+        make_user(self.url, email=EMAIL)
+        self.assertEqual(self.run_cli(["user", "create", EMAIL])[0], 1)
+
+    def test_the_guest_account_is_made_without_a_password_and_only_once(self):
+        code, output = self.run_cli(["user", "create", "--guest"], passwords=())
+        self.assertEqual(code, 0, output)
+        row = self.query("select guest, email, password_hash from users")[0]
+        self.assertEqual((row["guest"], row["email"], row["password_hash"]), (True, None, None))
+        self.assertEqual(self.run_cli(["user", "create", "--guest"], passwords=())[0], 1)
+
+    def test_user_list_shows_where_each_account_belongs(self):
+        code, output = self.run_cli(["user", "list"])
+        self.assertEqual(code, 0)
+        self.assertIn("sm user create", output)  # 비어 있으면 할 일을 알려 준다
+        join(self.url, self.workspace_id, make_user(self.url, email=EMAIL), "owner")
+        make_user(self.url, email="lee@example.com")
+        output = self.run_cli(["user", "list"])[1]
+        self.assertIn(EMAIL, output)
+        self.assertIn("테스트 워크스페이스(owner)", output)
+        self.assertIn("소속 없음", output)
+        self.assertNotIn("scrypt", output)
+
+    def test_reset_link_carries_a_token_that_sets_a_new_password(self):
+        user_id = make_user(self.url, email=EMAIL)
+        code, output = self.run_cli(["user", "reset-link", EMAIL])
+        self.assertEqual(code, 0, output)
+        # 🔴 토큰은 `#` 뒤에 있다 — 서버로 가지 않는 자리다.
+        found = re.search(r"/studio/reset#([A-Za-z0-9_-]{20,})", output)
+        self.assertIsNotNone(found, output)
+        with store.connect(self.url) as conn:
+            self.assertEqual(resets.redeem(conn, found.group(1), "a-brand-new-password"), user_id)
+            self.assertEqual(users.authenticate(conn, EMAIL, "a-brand-new-password")["id"], user_id)
+        # DB 에는 토큰이 아니라 그 해시만 있다.
+        stored = bytes(self.query("select token_hash from password_resets")[0]["token_hash"])
+        self.assertNotIn(found.group(1).encode(), stored)
+
+    def test_reset_link_for_an_unknown_account_fails(self):
+        code, output = self.run_cli(["user", "reset-link", "nobody@example.com"])
+        self.assertEqual(code, 1)
+        self.assertIn("그런 계정이 없다", output)
+
+    def test_disable_ends_the_sessions_and_enable_does_not_bring_them_back(self):
+        user_id = make_user(self.url, email=EMAIL)
+        with store.connect(self.url) as conn:
+            token = sessions.create(conn, user_id, 12)
+        self.assertEqual(self.run_cli(["user", "disable", EMAIL])[0], 0)
+        with store.connect(self.url) as conn:
+            self.assertIsNone(sessions.find(conn, token, None, 12))
+        self.assertEqual(self.run_cli(["user", "enable", EMAIL])[0], 0)
+        with store.connect(self.url) as conn:
+            self.assertIsNone(sessions.find(conn, token, None, 12))
+            self.assertIsNone(users.get(conn, user_id)["disabled_at"])
+
+    # ---- sm workspace
+
+    def test_workspace_list_flags_the_ones_without_an_owner(self):
+        # 027 이 만든 "기본 워크스페이스" 가 이 상태로 시작한다 — 누구에게도 보이지 않는다.
+        code, output = self.run_cli(["workspace", "list"])
+        self.assertEqual(code, 0)
+        self.assertIn(self.workspace_id, output)
+        self.assertIn("owner 없음", output)
+        join(self.url, self.workspace_id, make_user(self.url, email=EMAIL), "owner")
+        self.assertNotIn("owner 없음", self.run_cli(["workspace", "list"])[1])
+
+    def test_workspace_create_makes_the_owner_and_ignores_the_per_person_cap(self):
+        make_user(self.url, email=EMAIL)
+        for n in range(workspaces.MAX_CREATED + 1):
+            code, output = self.run_cli(["workspace", "create", f"팀 {n}", "--owner", EMAIL])
+            self.assertEqual(code, 0, output)
+        owned = self.query("select count(*) as n from memberships where role = 'owner'")[0]["n"]
+        self.assertEqual(owned, workspaces.MAX_CREATED + 1)
+        self.assertEqual(self.run_cli(["workspace", "create", "팀", "--owner", "nobody@example.com"])[0], 1)
+
+    # ---- sm member
+
+    def test_member_add_list_remove(self):
+        make_user(self.url, email=EMAIL)
+        make_user(self.url, email="lee@example.com")
+        self.assertEqual(self.run_cli(["member", "add", self.workspace_id, EMAIL, "owner"])[0], 0)
+        self.assertEqual(self.run_cli(["member", "add", self.workspace_id, "lee@example.com", "editor"])[0], 0)
+        output = self.run_cli(["member", "list", self.workspace_id])[1]
+        self.assertIn("멤버 2", output)
+        self.assertRegex(output, r"owner\s+kim@example\.com")
+        self.assertRegex(output, r"editor\s+lee@example\.com")
+        self.assertEqual(self.run_cli(["member", "remove", self.workspace_id, "lee@example.com"])[0], 0)
+        self.assertIn("멤버 1", self.run_cli(["member", "list", self.workspace_id])[1])
+
+    def test_member_add_needs_a_role_and_refuses_a_second_add(self):
+        make_user(self.url, email=EMAIL)
+        self.assertEqual(self.run_cli(["member", "add", self.workspace_id, EMAIL])[0], 1)
+        self.assertEqual(self.run_cli(["member", "add", self.workspace_id, EMAIL, "editor"])[0], 0)
+        self.assertEqual(self.run_cli(["member", "add", self.workspace_id, EMAIL, "owner"])[0], 1)
+
+    def test_the_guest_joins_as_a_viewer_and_nothing_else(self):
+        make_user(self.url, guest=True)
+        # 🔴 argparse 는 `editor` 를 이메일 칸에 넣는다. 그 값을 버리면 적은 역할이 말없이 viewer 가 된다.
+        for role in ("editor", "owner"):
+            with self.subTest(role=role):
+                code, output = self.run_cli(["member", "add", self.workspace_id, "--guest", role])
+                self.assertEqual(code, 1, output)
+                self.assertIn("viewer", output)
+        self.assertEqual(self.query("select count(*) as n from memberships")[0]["n"], 0)
+        self.assertEqual(self.run_cli(["member", "add", self.workspace_id, "--guest"])[0], 0)
+        self.assertEqual([r["role"] for r in self.query("select role from memberships")], ["viewer"])
+        self.assertIn("(둘러보기)", self.run_cli(["member", "list", self.workspace_id])[1])
+
+    def test_the_guest_can_be_added_with_the_viewer_role_spelled_out(self):
+        make_user(self.url, guest=True)
+        self.assertEqual(self.run_cli(["member", "add", self.workspace_id, "--guest", "viewer"])[0], 0)
+        self.assertEqual([r["role"] for r in self.query("select role from memberships")], ["viewer"])
+
+    def test_guest_and_an_email_together_are_refused(self):
+        # 둘 중 하나를 버리면 운영자가 가리킨 계정이 아닌 쪽에 일이 일어난다.
+        make_user(self.url, guest=True)
+        user_id = make_user(self.url, email=EMAIL)
+        for argv in (
+            ["user", "disable", EMAIL, "--guest"],
+            ["member", "add", self.workspace_id, EMAIL, "viewer", "--guest"],
+            ["member", "remove", self.workspace_id, EMAIL, "--guest"],
+        ):
+            with self.subTest(argv=argv[:2]):
+                code, output = self.run_cli(argv)
+                self.assertEqual(code, 1, output)
+                self.assertIn("--guest", output)
+        rows = self.query("select count(*) filter (where disabled_at is not null) as off from users")
+        self.assertEqual(rows[0]["off"], 0)
+        self.assertEqual(self.query("select count(*) as n from memberships")[0]["n"], 0)
+        self.assertIsNotNone(user_id)
+
+    def test_the_last_owner_cannot_be_removed(self):
+        join(self.url, self.workspace_id, make_user(self.url, email=EMAIL), "owner")
+        code, output = self.run_cli(["member", "remove", self.workspace_id, EMAIL])
+        self.assertEqual(code, 1)
+        self.assertIn("마지막 owner", output)
+
+    def test_a_bad_workspace_id_says_where_to_look(self):
+        for bad in ("not-a-uuid", "00000000-0000-7000-8000-000000000000"):
+            with self.subTest(bad=bad):
+                code, output = self.run_cli(["member", "list", bad])
+                self.assertEqual(code, 1)
+                self.assertIn("sm workspace list", output)
+
+
+class WorkspaceFlagTest(unittest.TestCase):
+    """영상을 만지는 명령은 워크스페이스를 받아야 돈다 — `--workspace` 가 먼저, 없으면 `SHORTS_WORKSPACE`."""
+
+    def setUp(self):
+        self.url = reset_db()
+        self.mine = store.current_workspace()
+        self.theirs = other_workspace(self.url)
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.cfg = make_config(Path(self._dir.name))
+        for workspace, title in ((self.mine, "우리 강연"), (self.theirs, "남의 강연")):
+            with store.use_workspace(workspace), store.connect(self.url) as conn:
+                conn.execute(
+                    "insert into sources (title, content_type, path, fingerprint, status)"
+                    " values (%s, 'LECTURE', 'a.mp4', 'sha256:a', 'DONE')", (title,),
+                )
+        # CLI 는 한 프로세스가 한 명령이라 워크스페이스를 넣고 되돌리지 않는다. 테스트는 한 프로세스에서 여럿이 돈다.
+        self.addCleanup(store.set_workspace, None)
+
+    def run_cli(self, argv: list[str], workspace: str = "") -> tuple[int, str]:
+        store.set_workspace(None)
+        cfg = dataclasses.replace(self.cfg, workspace=workspace)
+        with (
+            mock.patch.object(config, "load", return_value=cfg),
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            code = cli.main(argv)
+        return code, out.getvalue() + err.getvalue()
+
+    def test_without_a_workspace_the_command_is_refused(self):
+        # 🔴 거절하지 않으면 워크스페이스 없는 연결이 0행을 보고 "등록된 원본 없음" 이라는 **거짓 답**을 낸다.
+        code, output = self.run_cli(["source", "list"])
+        self.assertEqual(code, 1)
+        self.assertIn("--workspace", output)
+        self.assertNotIn("등록된 원본 없음", output)
+
+    def test_the_flag_picks_the_workspace(self):
+        code, output = self.run_cli(["--workspace", self.theirs, "source", "list"])
+        self.assertEqual(code, 0, output)
+        self.assertIn("남의 강연", output)
+        self.assertNotIn("우리 강연", output)
+
+    def test_the_env_setting_is_the_fallback_and_the_flag_wins(self):
+        self.assertIn("우리 강연", self.run_cli(["source", "list"], workspace=self.mine)[1])
+        output = self.run_cli(["--workspace", self.theirs, "source", "list"], workspace=self.mine)[1]
+        self.assertIn("남의 강연", output)
+        self.assertNotIn("우리 강연", output)
+
+    def test_an_unknown_workspace_is_refused_before_any_work(self):
+        for bad in ("not-a-uuid", "00000000-0000-7000-8000-000000000000"):
+            with self.subTest(bad=bad):
+                code, output = self.run_cli(["--workspace", bad, "source", "list"])
+                self.assertEqual(code, 1)
+                self.assertIn("sm workspace list", output)
+
+    def test_account_commands_need_no_workspace(self):
+        self.assertEqual(self.run_cli(["workspace", "list"])[0], 0)
+        self.assertEqual(self.run_cli(["user", "list"])[0], 0)
+
+    def test_the_error_type_is_the_one_main_catches(self):
+        # `_enter_workspace` 의 거절이 main 의 except 목록에 없으면 트레이스백으로 죽는다.
+        with self.assertRaises(accounts.AccountError):
+            main_module._enter_workspace(dataclasses.replace(self.cfg, workspace=""), None)
+
+
+if __name__ == "__main__":
+    unittest.main()
