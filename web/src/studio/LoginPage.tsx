@@ -7,6 +7,8 @@ import { PRODUCT_NAME } from "../shared/brand";
 export const PASSWORD_MIN = 10;
 
 export const ROLE_LABEL = { owner: "소유자", editor: "편집자", viewer: "보기 전용" } as const;
+/** "…로 초대받았습니다" 의 조사까지 붙인 꼴. 받침에 따라 로 · 으로가 갈려서 따로 적어 둔다. */
+export const ROLE_AS = { owner: "소유자로", editor: "편집자로", viewer: "보기 전용으로" } as const;
 
 /**
  * 로그인과 가입. 한 화면의 두 모드다 — 주소가 없다(인증 상태가 정한다, StudioApp).
@@ -83,8 +85,8 @@ export function LoginPage({
 				</p>
 				{invite && (
 					<p className="notice" style={{ margin: 0 }}>
-						<strong>{invite.preview.workspace}</strong> 워크스페이스에 {ROLE_LABEL[invite.preview.role]}(으)로
-						초대받았습니다. {mode === "signup" ? "가입하면 바로 들어갑니다." : "로그인한 뒤 수락합니다."}
+						<strong>{invite.preview.workspace}</strong>에 {ROLE_AS[invite.preview.role]} 초대받았습니다.{" "}
+						{mode === "signup" ? "가입하면 바로 들어갑니다." : "로그인한 뒤 수락합니다."}
 					</p>
 				)}
 

@@ -20,7 +20,7 @@ import {
 } from "./authApi";
 import type { CreatedInvite, DeviceSession, Invite, Member, WorkspaceRole } from "./authApi";
 import { StudioBrand } from "./components/StudioChrome";
-import { PASSWORD_MIN, ROLE_LABEL } from "./LoginPage";
+import { PASSWORD_MIN, ROLE_AS, ROLE_LABEL } from "./LoginPage";
 import { useAsync } from "../shared/useAsync";
 import { studioPath } from "../shared/workspace";
 import "./settings.css";
@@ -451,7 +451,7 @@ function MembersSection() {
 									void action.run(async () => {
 										await setMemberRole(member.user_id, role);
 										await after(member);
-										return `${member.name} 님을 ${ROLE_LABEL[role]}(으)로 바꿨습니다.`;
+										return `${member.name} 님을 ${ROLE_AS[role]} 바꿨습니다.`;
 									});
 								}}
 							>

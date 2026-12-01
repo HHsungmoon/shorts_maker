@@ -3,7 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "./AuthContext";
 import { acceptInvite, previewInvite, resetPassword } from "./authApi";
 import type { InvitePreview } from "./authApi";
-import { LoginPage, PASSWORD_MIN, ROLE_LABEL } from "./LoginPage";
+import { LoginPage, PASSWORD_MIN, ROLE_AS } from "./LoginPage";
 import { PRODUCT_NAME } from "../shared/brand";
 
 // 링크로 들어오는 두 화면 — 초대 수락(`/studio/invite#<토큰>`)과 비밀번호 재설정(`/studio/reset#<토큰>`).
@@ -102,7 +102,7 @@ export function InvitePage() {
 	return (
 		<Card>
 			<p style={{ margin: 0, textAlign: "center" }}>
-				<strong>{preview.workspace}</strong> 워크스페이스에 {ROLE_LABEL[preview.role]}(으)로 초대받았습니다.
+				<strong>{preview.workspace}</strong>에 {ROLE_AS[preview.role]} 초대받았습니다.
 			</p>
 			<p className="sm-meta" style={{ margin: 0, textAlign: "center" }}>
 				{user?.guest ? "둘러보기로는 수락할 수 없습니다. 로그아웃한 뒤 가입하거나 로그인하세요." : `${user?.name} 계정으로 들어갑니다.`}

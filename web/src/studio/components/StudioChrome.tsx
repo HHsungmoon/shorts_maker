@@ -97,7 +97,13 @@ export function StudioBrand({ onGuide }: { onGuide?: () => void }) {
 							<span className="sm-bar__user">{user.name}</span>
 						</Link>
 					))}
-				<button type="button" className="button button--small" onClick={signOut}>
+				{/* 폰에서는 멤버의 [로그아웃] 을 숨긴다(shell.css) — 줄이 폰 폭을 넘친다. 설정 화면의 "이 기기 · 로그아웃" 이
+				    같은 일을 한다. 둘러보기는 설정으로 가는 문이 없으므로 [나가기] 를 그대로 둔다. */}
+				<button
+					type="button"
+					className={`button button--small${user?.guest ? "" : " sm-bar__logout"}`}
+					onClick={signOut}
+				>
 					{user?.guest ? "나가기" : "로그아웃"}
 				</button>
 			</span>
