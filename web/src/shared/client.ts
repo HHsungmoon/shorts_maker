@@ -91,13 +91,16 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 		body: file ?? (body === undefined ? undefined : JSON.stringify(body)),
 	});
 
-	if (response.status === 401) {
-		unauthorizedHandler?.();
-		throw new ApiError(401, "로그인이 필요합니다");
-	}
-
 	// 204 와 빈 본문에 대비한다 — .json() 이 던지면 에러 메시지가 엉뚱해진다.
 	const payload: unknown = await response.json().catch(() => null);
+
+	if (response.status === 401) {
+		unauthorizedHandler?.();
+		// 🔴 서버가 준 이유를 그대로 쓴다(2026-12-02). 401 은 둘이다 — 세션이 없을 때("로그인이 필요합니다")와 로그인 폼의
+		// 불일치("이메일이나 비밀번호가 맞지 않습니다"). 문구를 여기서 하나로 덮어쓰던 동안에는 비밀번호를 틀린 사람이
+		// 로그인 폼에서 "로그인이 필요합니다" 를 봤다.
+		throw new ApiError(401, messageFrom(payload, "로그인이 필요합니다"));
+	}
 
 	if (response.status === 403) {
 		const denied = messageFrom(payload, "이 동작을 할 권한이 없습니다");
